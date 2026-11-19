@@ -415,6 +415,10 @@ func (h *Headscale) scheduledTasks(ctx context.Context) {
 
 			lastExpiryCheck, expiredNodeChanges, changed = h.state.ExpireExpiredNodes(lastExpiryCheck)
 
+			if c := h.state.CatchUpPolicyUsers(); !c.IsEmpty() {
+				h.Change(c)
+			}
+
 			if changed {
 				log.Trace().Interface("changes", expiredNodeChanges).Msgf("expiring nodes")
 
