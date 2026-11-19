@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -264,6 +265,29 @@ func TestAnswerFieldNames(t *testing.T) {
 		[]string{"7", "user"},
 		[]string{cred.Id, string(me.Principal.Kind)},
 	)
+}
+
+// TestPageFieldNames: a row of a walk is read by the exact member names.
+func TestPageFieldNames(t *testing.T) {
+	t.Parallel()
+
+	s := httptest.NewServer(versioned(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(
+			w,
+			`{"users":[`+rowOf[clientv0.User](
+				`{"id":"1","name":"alpha","Name":"beta","ID":"2"}`,
+			)+`]}`,
+		)
+	}))
+	t.Cleanup(s.Close)
+
+	c, err := clientv0.NewClient(s.URL)
+	require.NoError(t, err)
+
+	users, err := (&API{c: c, pageSize: 1}).ListUsers(t.Context())
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	require.Equal(t, []string{"1", "alpha"}, []string{users[0].Id, users[0].Name})
 }
 
 func TestVersionCheck(t *testing.T) {
@@ -1405,5 +1429,276 @@ func TestDialEnds(t *testing.T) {
 		require.ErrorIs(t, err, syscall.ENOENT)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the dial still retries after cli.timeout")
+	}
+}
+
+// TestPages: every page of every list of the API, found by walking the
+// generated client for an answer that is a page, is read by the one rule:
+// the rows are a list, each row an object of the row's type with every
+// required member there and not null, the token a string. A list of the
+// document that the CLI calls (a method of API of the same name) and this
+// test does not cover fails here.
+func TestPages(t *testing.T) {
+	t.Parallel()
+
+	client := reflect.TypeFor[clientv0.ClientWithResponsesInterface]()
+	api := reflect.TypeFor[*API]()
+	tested := 0
+
+	for m := range client.Methods() {
+		op := strings.TrimSuffix(m.Name, "WithResponse")
+
+		answer := m.Type.Out(0).Elem()
+
+		ok200, ok := answer.FieldByName("JSON200")
+		if !ok || ok200.Type.Elem().Kind() != reflect.Struct {
+			continue
+		}
+
+		pageType := ok200.Type.Elem()
+		if _, paged := pageType.FieldByName("NextPageToken"); !paged {
+			continue
+		}
+
+		var call reflect.Method
+
+		for am := range api.Methods() {
+			if strings.EqualFold(am.Name, op) {
+				call = am
+			}
+		}
+
+		if !call.Func.IsValid() {
+			continue // the CLI does not call this list yet
+		}
+
+		var items, required string
+
+		var rowType reflect.Type
+
+		for f := range pageType.Fields() {
+			if f.Type.Kind() == reflect.Slice {
+				items, _, _ = strings.Cut(f.Tag.Get("json"), ",")
+				rowType = f.Type.Elem()
+			}
+		}
+
+		var nonNull string
+
+		for f := range rowType.Fields() {
+			name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if strings.Contains(opts, "omitempty") {
+				continue
+			}
+
+			if required == "" {
+				required = name
+			}
+
+			if nonNull == "" && !strings.HasPrefix(f.Type.Name(), "Nullable[") {
+				nonNull = name
+			}
+		}
+
+		row := rowOfType(rowType, `{}`)
+		nulled := rowOfType(rowType, `{"`+nonNull+`": null}`)
+
+		for _, tt := range []struct{ name, body, want string }{
+			{"a good page", `{"` + items + `": [` + row + `]}`, ""},
+			{"an empty page", `{"` + items + `": []}`, ""},
+			{"a member this build does not know", `{"` + items + `": [` + row + `], "new": 1}`, ""},
+			{"the rows null", `{"` + items + `": null}`, "its " + items + " is null."},
+			{"no rows member", `{}`, "it has no " + items + "."},
+			{"the rows an object", `{"` + items + `": {}}`, "its " + items + " is not a list."},
+			{"a row null", `{"` + items + `": [null]}`, "its " + items + "[0] is null."},
+			{"a row empty", `{"` + items + `": [{}]}`, "it has no " + items + "[0]." + required + "."},
+			{"a row whose required member is null", `{"` + items + `": [` + row + `, ` + nulled + `]}`, "its " + items + "[1]." + nonNull + " is null."},
+			{"a token not a string", `{"` + items + `": [], "nextPageToken": 3}`, "its nextPageToken is not a string."},
+		} {
+			t.Run(op+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				s := httptest.NewServer(
+					versioned(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Headscale-Version", "dev")
+						_, _ = w.Write([]byte(tt.body))
+					}),
+				)
+				t.Cleanup(s.Close)
+
+				a, err := connect(
+					&types.Config{
+						CLI: types.CLIConfig{
+							Address: s.URL,
+							APIKey:  "key",
+							Timeout: time.Minute,
+						},
+					},
+					Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+				)
+				require.NoError(t, err)
+
+				args := []reflect.Value{
+					reflect.ValueOf(a),
+					reflect.ValueOf(t.Context()),
+				}
+				for i := 2; i < call.Type.NumIn(); i++ {
+					args = append(args, reflect.Zero(call.Type.In(i)))
+				}
+
+				out := call.Func.Call(args)
+				err, _ = reflect.TypeAssert[error](out[1])
+
+				if tt.want == "" {
+					require.NoError(t, err)
+
+					return
+				}
+
+				require.EqualError(
+					t,
+					err,
+					"the server at "+strings.TrimPrefix(
+						s.URL,
+						"http://",
+					)+" sent an answer this CLI cannot read: "+tt.want,
+				)
+			})
+		}
+
+		tested++
+	}
+
+	require.Positive(t, tested, "no list of the document is called by the CLI")
+}
+
+// TestWalk: a walk asks for its page size, reads every page, and starts
+// again once when the server refuses a token, as after a restart.
+func TestWalk(t *testing.T) {
+	t.Parallel()
+
+	users := func(ids ...string) string {
+		rows := make([]string, 0, len(ids))
+		for _, id := range ids {
+			rows = append(
+				rows,
+				rowOf[clientv0.User](`{"id": "`+id+`", "name": "u`+id+`"}`),
+			)
+		}
+
+		return `"users": [` + strings.Join(rows, ", ") + `]`
+	}
+
+	walkOf := func(t *testing.T, refuse int) ([]clientv0.User, []string, error) {
+		t.Helper()
+
+		var (
+			mu      sync.Mutex
+			asked   []string
+			refused int
+		)
+
+		s := httptest.NewServer(versioned(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			q := r.URL.Query()
+			asked = append(asked, q.Get("pageSize")+" "+q.Get("pageToken"))
+
+			switch q.Get("pageToken") {
+			case "":
+				_, _ = w.Write(
+					[]byte(`{` + users("1", "2") + `, "nextPageToken": "t2"}`),
+				)
+			case "t2":
+				if refused < refuse {
+					refused++
+
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					_, _ = w.Write(
+						[]byte(
+							`{"code": "invalid_page_token", "status": 422, "title": "The page token is not valid"}`,
+						),
+					)
+
+					return
+				}
+
+				_, _ = w.Write([]byte(`{` + users("3") + `}`))
+			}
+		}))
+		t.Cleanup(s.Close)
+
+		c, err := clientv0.NewClient(s.URL)
+		require.NoError(t, err)
+
+		got, err := (&API{c: c, target: "x", pageSize: 2}).ListUsers(t.Context())
+
+		return got, asked, err
+	}
+
+	ids := func(us []clientv0.User) []string {
+		out := make([]string, 0, len(us))
+		for _, u := range us {
+			out = append(out, u.Id)
+		}
+
+		return out
+	}
+
+	got, asked, err := walkOf(t, 0)
+	require.NoError(t, err)
+	require.Equal(t, []string{"1", "2", "3"}, ids(got))
+	require.Equal(t, []string{"2 ", "2 t2"}, asked)
+
+	got, asked, err = walkOf(t, 1)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		[]string{"1", "2", "3"},
+		ids(got),
+		"the restart keeps no row twice",
+	)
+	require.Equal(t, []string{"2 ", "2 t2", "2 ", "2 t2"}, asked)
+
+	_, _, err = walkOf(t, 2)
+	require.EqualError(
+		t,
+		err,
+		"the server restarted while the list was read. Run the command again.",
+	)
+}
+
+// TestWalkEnds: a token that leads nowhere new is a fault of the server,
+// said at once, not a walk that asks until the time is up.
+func TestWalkEnds(t *testing.T) {
+	t.Parallel()
+
+	for next, want := range map[string]string{
+		`"same"`: "the server at x sent a page token it had sent before, so the list would never end. This is a fault of the server.",
+		`""`:     "the server at x sent an empty page token. This is a fault of the server.",
+		`null`:   "the server at x sent an empty page token. This is a fault of the server.",
+	} {
+		var asked atomic.Int32
+
+		s := httptest.NewServer(versioned(func(w http.ResponseWriter, _ *http.Request) {
+			asked.Add(1)
+
+			_, _ = w.Write(
+				[]byte(
+					`{"users": [` + rowOf[clientv0.User](
+						`{"id": "1"}`,
+					) + `], "nextPageToken": ` + next + `}`,
+				),
+			)
+		}))
+		t.Cleanup(s.Close)
+
+		c, err := clientv0.NewClient(s.URL)
+		require.NoError(t, err)
+
+		_, err = (&API{c: c, target: "x", pageSize: 2}).ListUsers(t.Context())
+		require.EqualError(t, err, want, next)
+		require.LessOrEqual(t, asked.Load(), int32(2), next)
 	}
 }

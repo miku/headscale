@@ -48,6 +48,8 @@ type API struct {
 	answered func(req *http.Request, body []byte)
 	// socket is the unix socket; nil for a remote server.
 	socket *socket
+	// pageSize is the rows of one page of a walk.
+	pageSize int64
 
 	mu      sync.Mutex
 	answers map[answerKey]json.RawMessage
@@ -119,6 +121,45 @@ func (a *API) Health(ctx context.Context) (clientv0.Health, error) {
 	)
 }
 
+// ListUsers is every page of GET /users.
+func (a *API) ListUsers(ctx context.Context) ([]clientv0.User, error) {
+	return walkOf[clientv0.User, clientv0.ListUsersResponse](
+		a,
+		"users",
+		func(c *clientv0.Client, p page) (*http.Response, error) {
+			return c.ListUsers(
+				ctx,
+				&clientv0.ListUsersParams{PageSize: &p.size, PageToken: p.token},
+			)
+		},
+	)
+}
+
+// CreateUser is POST /users.
+func (a *API) CreateUser(
+	ctx context.Context,
+	body clientv0.CreateUserBody,
+) (clientv0.User, error) {
+	return callOf[clientv0.User, clientv0.CreateUserResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.CreateUser(ctx, body) },
+	)
+}
+
+// UpdateUser is PATCH /users/{id}, as a merge patch.
+func (a *API) UpdateUser(
+	ctx context.Context,
+	id string,
+	body clientv0.UpdateUserBody,
+) (clientv0.User, error) {
+	return callOf[clientv0.User, clientv0.UpdateUserResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) {
+			return c.UpdateUserWithApplicationMergePatchPlusJSONBody(ctx, id, body)
+		},
+	)
+}
+
 // callOf makes one request and reads its answer: a 2xx body as T, kept for
 // -o json; a 204 with no body for NoOutput; any other status as a
 // problem. R is the generated client's answer of the operation, which
@@ -140,64 +181,149 @@ func callOf[T, R any](
 	return out, nil
 }
 
+// page is the request of one page of a walk: its size, and the token of
+// the page before; nil for the first.
+type page struct {
+	size  int64
+	token *string
+}
+
+// errRestarted is a walk whose token the server refused twice.
+//
+//nolint:staticcheck // a sentence of the CLI
+var errRestarted = errors.New(
+	"the server restarted while the list was read. Run the command again.",
+)
+
 // walkOf reads every page of a list, from the first to the one with no
 // nextPageToken; items is the key of the rows in a page. Each row keeps
 // its own body, so -o json prints the rows as they came, in the order
-// that Run returns them.
+// that Run returns them. A server that refuses a token, as after a
+// restart, is walked again from the first page, once.
 func walkOf[Row, R any](
 	a *API,
 	items string,
-	page func(c *clientv0.Client, token string) (*http.Response, error),
+	get func(c *clientv0.Client, p page) (*http.Response, error),
 ) ([]Row, error) {
-	var (
-		rows  []Row
-		token string
-	)
+	refused := func(err error) bool {
+		p, ok := errors.AsType[*ProblemError](err)
+
+		return ok && p.Problem.Code == clientv0.InvalidPageToken
+	}
+
+	rows, err := pagesOf[Row, R](a, items, get)
+	if refused(err) {
+		rows, err = pagesOf[Row, R](a, items, get)
+	}
+
+	if refused(err) {
+		return nil, errRestarted
+	}
+
+	return rows, err
+}
+
+// pageOf is the type of a page of the list whose generated answer is R:
+// the type of its JSON body of success.
+func pageOf[R any]() reflect.Type {
+	for f := range reflect.TypeFor[R]().Fields() {
+		if strings.HasPrefix(f.Name, "JSON2") && f.Type.Kind() == reflect.Pointer {
+			return f.Type.Elem()
+		}
+	}
+
+	panic("a list whose answer has no JSON body: " + reflect.TypeFor[R]().Name())
+}
+
+// pagesOf walks the pages. Each page passes the one rule (judge) with its
+// own check: an answer of the page's type at every depth (shapeOfType),
+// its items a list, each row decoded; a row is kept only once the whole
+// page is read.
+func pagesOf[Row, R any](
+	a *API,
+	items string,
+	get func(c *clientv0.Client, p page) (*http.Response, error),
+) ([]Row, error) {
+	var rows []Row
+
+	p := page{size: a.pageSize}
+	seen := map[string]bool{}
+	pageType := pageOf[R]()
 
 	for {
-		body, err := a.send(
+		var (
+			raws  []json.RawMessage
+			got   []Row
+			next  json.RawMessage
+			token string
+		)
+
+		_, err := a.answer(
 			documented[R](),
-			func(c *clientv0.Client) (*http.Response, error) { return page(c, token) },
+			func(c *clientv0.Client) (*http.Response, error) { return get(c, p) },
+			func(_ int, body []byte) string {
+				// Every row at every depth, before one is kept.
+				why := shapeOfType(pageType, body)
+				if why != "" {
+					return why
+				}
+
+				var list map[string]json.RawMessage
+
+				if json.Unmarshal(body, &list) != nil ||
+					json.Unmarshal(list[items], &raws) != nil {
+					return "its " + items + " is not a list"
+				}
+
+				got = make([]Row, len(raws))
+
+				for i, raw := range raws {
+					err := clientv0.DecodeResponse(raw, &got[i])
+					if err != nil {
+						return err.Error()
+					}
+				}
+
+				next = list["nextPageToken"]
+				if next != nil && json.Unmarshal(next, &token) != nil {
+					return "its nextPageToken is not a string"
+				}
+
+				return ""
+			},
 		)
 		if err != nil {
 			return nil, err
 		}
 
-		var p map[string]json.RawMessage
-
-		err = json.Unmarshal(body, &p)
-		if err != nil {
-			return nil, a.unreadable(err)
-		}
-
-		var raws []json.RawMessage
-
-		err = json.Unmarshal(p[items], &raws)
-		if err != nil {
-			return nil, a.unreadable(err)
-		}
-
-		for _, raw := range raws {
-			var r Row
-
-			err = clientv0.DecodeResponse(raw, &r)
-			if err != nil {
-				return nil, a.unreadable(err)
-			}
-
-			a.keep(r, raw)
+		for i, r := range got {
+			a.keep(r, raws[i])
 			rows = append(rows, r)
 		}
 
-		next, ok := p["nextPageToken"]
-		if !ok {
+		if next == nil {
 			return rows, nil
 		}
 
-		err = json.Unmarshal(next, &token)
-		if err != nil {
-			return nil, a.unreadable(err)
+		// A walk ends only on a page with no token, so a token that leads
+		// nowhere new would ask for ever.
+		switch {
+		case token == "":
+			//nolint:err113,staticcheck // a sentence of the CLI
+			return nil, fmt.Errorf(
+				"the server at %s sent an empty page token. This is a fault of the server.",
+				a.target,
+			)
+		case seen[token]:
+			//nolint:err113,staticcheck // a sentence of the CLI
+			return nil, fmt.Errorf(
+				"the server at %s sent a page token it had sent before, so the list would never end. This is a fault of the server.",
+				a.target,
+			)
 		}
+
+		seen[token] = true
+		p.token = &token
 	}
 }
 
@@ -542,14 +668,6 @@ func (a *API) answer(
 	return bytes.TrimSpace(body), nil
 }
 
-func (a *API) unreadable(err error) error {
-	return fmt.Errorf(
-		"the server at %s sent an answer this CLI cannot read: %w",
-		a.target,
-		err,
-	)
-}
-
 // callError keeps an error of the version check, which already says what
 // to do, and names the server for any other.
 func (a *API) callError(err error) error {
@@ -614,6 +732,10 @@ func causeOf(err error) string {
 }
 
 func (e *connectError) Unwrap() error { return e.err }
+
+// maxPage is the most rows v0 gives on one page; a walk asks for it, so a
+// list of up to 1000 rows is one call.
+const maxPage = 1000
 
 var errNoAPIKey = errors.New(
 	"a remote server needs an API key: set HEADSCALE_CLI_API_KEY, or cli.api_key in the config",
@@ -696,7 +818,18 @@ func connect(cfg *types.Config, env Env) (*API, error) {
 		return nil, err
 	}
 
-	return &API{c: c, target: target, answered: env.Answered, socket: sock}, nil
+	size := int64(env.PageSize)
+	if size == 0 {
+		size = maxPage
+	}
+
+	return &API{
+		c:        c,
+		target:   target,
+		answered: env.Answered,
+		socket:   sock,
+		pageSize: size,
+	}, nil
 }
 
 var errNoSocket = errors.New("unix_socket is empty")

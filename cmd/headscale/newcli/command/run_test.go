@@ -237,7 +237,12 @@ func listItems(c Ctx) ([]item, error) {
 	return walkOf[item, anySuccess](
 		c.API,
 		"items",
-		func(cl *clientv0.Client, token string) (*http.Response, error) {
+		func(cl *clientv0.Client, p page) (*http.Response, error) {
+			token := ""
+			if p.token != nil {
+				token = *p.token
+			}
+
 			req, err := http.NewRequestWithContext(
 				c,
 				http.MethodGet,
