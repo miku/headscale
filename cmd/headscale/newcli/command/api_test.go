@@ -1,0 +1,1409 @@
+package command
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/require"
+)
+
+// versioned is h, but a success that h gives GET /version is the 200 and
+// the body of that operation, with h's headers: a fake that only sets the
+// version headers passes the probe of a first write, and one that fails
+// the probe still does.
+func versioned(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/api/headscale/v0/version") {
+			h(w, r)
+
+			return
+		}
+
+		rec := httptest.NewRecorder()
+		h(rec, r)
+
+		maps.Copy(w.Header(), rec.Header())
+
+		code, body := rec.Code, rec.Body.Bytes()
+		if code/100 == 2 {
+			w.Header().Set("Content-Type", "application/json")
+
+			code, body = http.StatusOK, []byte(
+				versionJSON(rec.Header().Get("Headscale-Version")),
+			)
+		}
+
+		w.WriteHeader(code)
+		_, _ = w.Write(body)
+	}
+}
+
+// rowOf is the object members with every member that T requires and
+// members leaves out at a zero value, as a server sends a row.
+func rowOf[T any](
+	members string,
+) string {
+	return rowOfType(reflect.TypeFor[T](), members)
+}
+
+func rowOfType(t reflect.Type, members string) string {
+	var m any
+
+	err := json.Unmarshal([]byte(members), &m)
+	if err != nil {
+		panic(err)
+	}
+
+	b, err := json.Marshal(merged(goodOf(t), m))
+	if err != nil {
+		panic(err)
+	}
+
+	return string(b)
+}
+
+// goodOf is an answer of type t with every member it requires at every
+// depth, as a server sends it; a list or a map holds one item, a member
+// that may be null is not.
+func goodOf(t reflect.Type) any {
+	if t.Kind() == reflect.Pointer ||
+		t.Kind() == reflect.Map && t.Key().Kind() == reflect.Bool &&
+			strings.HasPrefix(t.Name(), "Nullable[") {
+		t = t.Elem()
+	}
+
+	switch {
+	case t == reflect.TypeFor[time.Time]():
+		return "2026-01-01T00:00:00Z"
+	case t.Kind() == reflect.Struct:
+		obj := map[string]any{}
+
+		for f := range t.Fields() {
+			name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if name != "" && name != "-" && f.IsExported() &&
+				!strings.Contains(opts, "omitempty") {
+				obj[name] = goodOf(f.Type)
+			}
+		}
+
+		return obj
+	case t.Kind() == reflect.Slice:
+		return []any{goodOf(t.Elem())}
+	case t.Kind() == reflect.Map:
+		return map[string]any{"k": goodOf(t.Elem())}
+	case t.Kind() == reflect.String:
+		return "x"
+	case t.Kind() == reflect.Bool:
+		return false
+	case t.Kind() == reflect.Interface:
+		return "x"
+	}
+
+	return 0
+}
+
+// merged is good with the members of over put in, object by object.
+func merged(good, over any) any {
+	g, gok := good.(map[string]any)
+	o, ook := over.(map[string]any)
+
+	if !gok || !ook {
+		return over
+	}
+
+	for k, v := range o {
+		g[k] = merged(g[k], v)
+	}
+
+	return g
+}
+
+// versionJSON is the body of GET /version of a server of version.
+func versionJSON(version string) string {
+	return `{"version": "` + version + `", "commit": "", "buildTime": "", "dirty": false, "go": {"version": "go", "os": "linux", "arch": "amd64"}}`
+}
+
+// server answers every request with the given version headers and status.
+func server(t *testing.T, version, commit string, status int) string {
+	t.Helper()
+
+	s := httptest.NewServer(versioned(func(w http.ResponseWriter, _ *http.Request) {
+		if version != "" {
+			w.Header().Set("Headscale-Version", version)
+		}
+
+		if commit != "" {
+			w.Header().Set("Headscale-Commit", commit)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(
+			[]byte(
+				`{"healthy": true, "databaseConnectivity": true, "warnings": [], "new": 1}`,
+			),
+		)
+	}))
+	t.Cleanup(s.Close)
+
+	return s.URL
+}
+
+// probeTransport answers every request at once and notes each request and
+// the close of each answer.
+type probeTransport struct{ events []string }
+
+type noted struct {
+	io.Reader
+
+	close func()
+}
+
+func (n noted) Close() error { n.close(); return nil }
+
+func (p *probeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.events = append(p.events, r.Method)
+	body := noted{
+		Reader: strings.NewReader(versionJSON("0.30.1")),
+		close:  func() { p.events = append(p.events, "close "+r.Method) },
+	}
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Headscale-Version": {"0.30.1"}},
+		Body:       body,
+		Request:    r,
+	}, nil
+}
+
+// TestFirstWriteClosesTheProbe: the answer of GET /version is closed before
+// the write goes out, which then has the connection.
+func TestFirstWriteClosesTheProbe(t *testing.T) {
+	t.Parallel()
+
+	p := &probeTransport{}
+	c := &http.Client{
+		Transport: &versionCheck{
+			next:   p,
+			own:    &types.VersionInfo{Version: "0.30.1"},
+			server: "http://hs.example.com",
+			warn:   io.Discard,
+		},
+	}
+
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"http://hs.example.com/x",
+		nil,
+	)
+	require.NoError(t, err)
+
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(
+		t,
+		[]string{
+			http.MethodGet,
+			"close " + http.MethodGet,
+			http.MethodPost,
+			"close " + http.MethodPost,
+		},
+		p.events,
+	)
+}
+
+// TestAnswerFieldNames: an answer is read by the exact member names, also
+// inside a nullable object; one that differs in case only is no field.
+func TestAnswerFieldNames(t *testing.T) {
+	t.Parallel()
+
+	s := httptest.NewServer(versioned(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(
+			w,
+			rowOf[clientv0.Me](
+				`{"credential":{"id":"7","Id":"8","kind":"api_key"},"principal":{"kind":"user","Kind":"node"}}`,
+			),
+		)
+	}))
+	t.Cleanup(s.Close)
+
+	c, err := clientv0.NewClient(s.URL)
+	require.NoError(t, err)
+
+	me, err := (&API{c: c}).Me(t.Context())
+	require.NoError(t, err)
+
+	cred, err := me.Credential.Get()
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		[]string{"7", "user"},
+		[]string{cred.Id, string(me.Principal.Kind)},
+	)
+}
+
+func TestVersionCheck(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name                string
+		own, ownCommit      string
+		server, commit      string
+		status              int
+		wantErr, wantStderr string
+	}{
+		{name: "same release", own: "0.30.1", server: "0.30.1", status: 200},
+		{name: "another patch release", own: "0.30.1", server: "v0.30.4", status: 200},
+		{
+			name: "another minor release", own: "0.31.2", ownCommit: "3f2a9c1d", server: "0.30.4", commit: "a491228", status: 200,
+			wantErr: "this headscale is 0.31.2 (3f2a9c1), the server is 0.30.4 (a491228).\n" +
+				"The CLI and the server must have the same major and minor version.\n" +
+				"If you just upgraded, restart the server.",
+		},
+		{
+			name: "another major release, no commits", own: "1.0.0", server: "0.30.4", status: 200,
+			wantErr: "this headscale is 1.0.0, the server is 0.30.4.\n" +
+				"The CLI and the server must have the same major and minor version.\n" +
+				"If you just upgraded, restart the server.",
+		},
+		{
+			name: "builds that are not releases warn on other commits", own: "dev", ownCommit: "3f2a9c1", server: "dev", commit: "a491228", status: 200,
+			wantStderr: "warning: this headscale is dev (3f2a9c1), the server is dev (a491228).\n",
+		},
+		{name: "a release and a dev build are not stopped", own: "0.30.1", ownCommit: "unknown", server: "v0.29.1-0.20261119195522-9eefa579283e", status: 200},
+		{name: "dev builds with no commit say nothing", own: "dev", ownCommit: "unknown", server: "dev", status: 200},
+		{
+			name: "a server with no v0", own: "0.30.1", status: 404,
+			wantErr: "the server at hs.example.com is too old for this CLI.\nIt has no /api/headscale/v0.",
+		},
+		{
+			name: "an answer that is not from headscale", own: "0.30.1", status: 502,
+			wantErr: "the server at hs.example.com answered 502 Bad Gateway without Headscale-Version.\nIs it headscale?",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stderr bytes.Buffer
+
+			check := &versionCheck{
+				next:   http.DefaultTransport,
+				own:    &types.VersionInfo{Version: tt.own, Commit: tt.ownCommit},
+				target: "hs.example.com",
+				warn:   &stderr,
+			}
+
+			c, err := clientv0.NewClient(
+				server(t, tt.server, tt.commit, tt.status),
+				clientv0.WithHTTPClient(&http.Client{Transport: check}),
+			)
+			require.NoError(t, err)
+
+			a := &API{c: c, target: "hs.example.com"}
+
+			// Twice: a warning is printed once per run.
+			for range 2 {
+				h, err := a.Health(context.Background())
+				if tt.wantErr != "" {
+					require.EqualError(t, err, tt.wantErr)
+
+					continue
+				}
+
+				require.NoError(t, err)
+				require.True(t, h.Healthy)
+				// A field this build does not know survives for -o json.
+				raw, ok := a.answerOf(h)
+				require.True(t, ok)
+				require.Contains(t, string(raw), `"new": 1`)
+			}
+
+			require.Equal(t, tt.wantStderr, stderr.String())
+		})
+	}
+}
+
+// TestEmptyAnswer: an answer with no body is NoOutput, as a 204 is, and
+// no answer of v0 for a call that reads an object: a create through a
+// proxy that answers 204 made its credential, and its secret is lost.
+func TestEmptyAnswer(t *testing.T) {
+	t.Parallel()
+
+	s := httptest.NewServer(versioned(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Headscale-Version", "dev")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(s.Close)
+
+	check := &versionCheck{
+		next:   http.DefaultTransport,
+		own:    &types.VersionInfo{Version: "dev"},
+		server: s.URL,
+		warn:   io.Discard,
+	}
+	c, err := clientv0.NewClient(
+		s.URL,
+		clientv0.WithHTTPClient(&http.Client{Transport: check}),
+	)
+	require.NoError(t, err)
+
+	a := &API{c: c, target: "hs.example.com"}
+
+	_, err = callOf[NoOutput, anySuccess](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.GetMe(t.Context()) },
+	)
+	require.NoError(t, err)
+
+	_, err = a.Me(t.Context())
+	require.EqualError(
+		t,
+		err,
+		"the server at hs.example.com sent an answer this CLI cannot read: it is 204 No Content, not the 200 OK this operation answers.",
+	)
+}
+
+// TestConnectError: the message says what was wrong, and names the host
+// as the operator knows it.
+func TestConnectError(t *testing.T) {
+	t.Parallel()
+
+	remote := func(t *testing.T, url string) error {
+		t.Helper()
+
+		a, err := connect(
+			&types.Config{CLI: types.CLIConfig{Address: url, APIKey: "key"}},
+			Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+		)
+		require.NoError(t, err)
+
+		_, err = a.Health(t.Context())
+
+		return err
+	}
+
+	t.Run("a socket the user may not open fails at once", func(t *testing.T) {
+		t.Parallel()
+
+		// A short path: a socket path has a small limit.
+		//nolint:usetesting // t.TempDir is longer than a socket path may be
+		dir, err := os.MkdirTemp("", "hs")
+		require.NoError(t, err)
+		t.Cleanup(func() { os.RemoveAll(dir) })
+
+		path := filepath.Join(dir, "headscale.sock")
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
+		require.NoError(t, err)
+		t.Cleanup(func() { l.Close() })
+		require.NoError(t, os.Chmod(path, 0))
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		conn, err := (&socket{path: path}).dial(ctx)
+		if err == nil {
+			conn.Close()
+			t.Skip("this process may open a socket of mode 0, as root may")
+		}
+
+		require.NoError(t, ctx.Err(), "retried until the time was up")
+		require.EqualError(
+			t,
+			&connectError{target: path, err: err},
+			"cannot connect to "+path+": permission denied.\nRun it as a user that may open the socket, or use HEADSCALE_CLI_ADDRESS.",
+		)
+	})
+
+	t.Run("a socket that is not there names the cause", func(t *testing.T) {
+		t.Parallel()
+
+		a, err := connect(
+			&types.Config{UnixSocket: "/nonexistent/headscale.sock"},
+			Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+		)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+
+		_, err = a.Health(ctx)
+		require.EqualError(
+			t,
+			err,
+			"cannot connect to /nonexistent/headscale.sock: no such file or directory\n"+
+				"Is headscale running? To use another server:\n  --config <file>, HEADSCALE_UNIX_SOCKET, or HEADSCALE_CLI_ADDRESS",
+		)
+	})
+
+	t.Run("a certificate that is not trusted is no stopped server", func(t *testing.T) {
+		t.Parallel()
+
+		s := httptest.NewTLSServer(http.NotFoundHandler())
+		t.Cleanup(s.Close)
+
+		err := remote(t, s.URL)
+		require.ErrorContains(
+			t,
+			err,
+			"cannot connect to "+strings.TrimPrefix(
+				s.URL,
+				"https://",
+			)+": tls: failed to verify certificate",
+		)
+		require.NotContains(t, err.Error(), "Is headscale running?")
+	})
+
+	t.Run("the host has no scheme", func(t *testing.T) {
+		t.Parallel()
+
+		s := httptest.NewServer(http.NotFoundHandler())
+		t.Cleanup(s.Close)
+
+		require.EqualError(
+			t,
+			remote(t, s.URL),
+			"the server at "+strings.TrimPrefix(
+				s.URL,
+				"http://",
+			)+" is too old for this CLI.\nIt has no /api/headscale/v0.",
+		)
+	})
+}
+
+// TestFirstWrite: a write that comes first asks GET /version before it, and
+// does not reach a server of another version.
+func TestFirstWrite(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, version string, methods ...string) ([]string, error) {
+		t.Helper()
+
+		var (
+			mu   sync.Mutex
+			seen []string
+		)
+
+		s := httptest.NewServer(versioned(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+
+			seen = append(seen, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			w.Header().Set("Headscale-Version", version)
+		}))
+		t.Cleanup(s.Close)
+
+		c := &http.Client{
+			Transport: &versionCheck{
+				next:   http.DefaultTransport,
+				own:    &types.VersionInfo{Version: "0.30.1"},
+				server: s.URL,
+				warn:   io.Discard,
+			},
+		}
+
+		var err error
+
+		for _, m := range methods {
+			req, rerr := http.NewRequestWithContext(t.Context(), m, s.URL+"/x", nil)
+			require.NoError(t, rerr)
+
+			var resp *http.Response
+
+			resp, err = c.Do(req)
+			if err != nil {
+				break
+			}
+
+			resp.Body.Close()
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		return seen, err
+	}
+
+	seen, err := run(t, "0.30.2", http.MethodPost, http.MethodPost)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		[]string{"GET /api/headscale/v0/version", "POST /x", "POST /x"},
+		seen,
+	)
+
+	seen, err = run(t, "0.30.2", http.MethodGet, http.MethodDelete)
+	require.NoError(t, err)
+	require.Equal(t, []string{"GET /x", "DELETE /x"}, seen)
+
+	seen, err = run(t, "0.29.0", http.MethodPost)
+	require.ErrorContains(t, err, "this headscale is 0.30.1, the server is 0.29.0.")
+	require.Equal(t, []string{"GET /api/headscale/v0/version"}, seen)
+}
+
+// TestMount: a server under a path of a proxy is asked GET /version under
+// that path too, with or without a closing slash.
+func TestMount(t *testing.T) {
+	t.Parallel()
+
+	for _, mount := range []string{"/mounted", "/mounted/"} {
+		var (
+			mu   sync.Mutex
+			seen []string
+		)
+
+		s := httptest.NewServer(versioned(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+
+			seen = append(seen, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			w.Header().Set("Headscale-Version", "dev")
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(s.Close)
+
+		a, err := connect(
+			&types.Config{
+				CLI: types.CLIConfig{
+					Address: s.URL + mount,
+					APIKey:  "key",
+					Timeout: time.Minute,
+				},
+			},
+			Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+		)
+		require.NoError(t, err)
+
+		_, err = a.send(
+			documented[anySuccess](),
+			func(c *clientv0.Client) (*http.Response, error) {
+				req, err := http.NewRequestWithContext(
+					t.Context(),
+					http.MethodPost,
+					s.URL+"/mounted/x",
+					nil,
+				)
+				if err != nil {
+					return nil, err
+				}
+
+				return c.Client.Do(req)
+			},
+		)
+		require.NoError(t, err)
+
+		mu.Lock()
+		require.Equal(
+			t,
+			[]string{"GET /mounted/api/headscale/v0/version", "POST /mounted/x"},
+			seen,
+			mount,
+		)
+		mu.Unlock()
+	}
+}
+
+// TestProbeCredential: GET /version before a first write carries the
+// write's credential, for a proxy that guards every path.
+func TestProbeCredential(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu   sync.Mutex
+		auth []string
+	)
+
+	s := httptest.NewServer(versioned(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+
+		auth = append(auth, r.Method+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Headscale-Version", "dev")
+	}))
+	t.Cleanup(s.Close)
+
+	c := &http.Client{
+		Transport: &versionCheck{
+			next:   http.DefaultTransport,
+			own:    &types.VersionInfo{Version: "dev"},
+			server: s.URL,
+			warn:   io.Discard,
+		},
+	}
+
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		s.URL+"/x",
+		nil,
+	)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer key")
+
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Equal(t, []string{"GET Bearer key", "POST Bearer key"}, auth)
+}
+
+// TestProbeRefused: an error answer to GET /version, though it carries
+// the CLI's own version, sends no write; the error is that answer's
+// problem, and the next write asks again.
+func TestProbeRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusNotFound, http.StatusUnauthorized} {
+		var (
+			mu   sync.Mutex
+			seen []string
+		)
+
+		s := httptest.NewServer(versioned(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+
+			seen = append(seen, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			w.Header().Set("Headscale-Version", "dev")
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(status)
+			_, _ = w.Write(
+				[]byte(
+					`{"code":"unavailable","title":"x","status":` + strconv.Itoa(
+						status,
+					) + `}`,
+				),
+			)
+		}))
+		t.Cleanup(s.Close)
+
+		a, err := connect(
+			&types.Config{
+				CLI: types.CLIConfig{
+					Address: s.URL,
+					APIKey:  "key",
+					Timeout: time.Minute,
+				},
+			},
+			Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+		)
+		require.NoError(t, err)
+
+		for range 2 {
+			_, err = a.send(
+				documented[anySuccess](),
+				func(c *clientv0.Client) (*http.Response, error) {
+					req, err := http.NewRequestWithContext(
+						t.Context(),
+						http.MethodPost,
+						s.URL+"/x",
+						nil,
+					)
+					if err != nil {
+						return nil, err
+					}
+
+					return c.Client.Do(req)
+				},
+			)
+			_, problem := errors.AsType[*ProblemError](err)
+			require.True(t, problem, "%d: %v", status, err)
+		}
+
+		mu.Lock()
+		require.Equal(
+			t,
+			[]string{"GET /api/headscale/v0/version", "GET /api/headscale/v0/version"},
+			seen,
+			status,
+		)
+		mu.Unlock()
+	}
+}
+
+// TestProbeNotTheVersion: a success to GET /version that is not that
+// operation's answer, though it carries the CLI's own version, sends no
+// write.
+func TestProbeNotTheVersion(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ name, body, want string }{
+		{name: "a page of HTML", body: "<html>sign in</html>", want: "it is not JSON."},
+		{name: "another object", body: `{"healthy": true}`, want: "it has no buildTime."},
+		{name: "a version whose go is empty", body: `{"version": "v", "commit": "", "buildTime": "", "dirty": false, "go": {}}`, want: "it has no go.arch."},
+	} {
+		var (
+			mu   sync.Mutex
+			seen []string
+		)
+
+		s := httptest.NewServer(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+
+				seen = append(seen, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				w.Header().Set("Headscale-Version", types.GetVersionInfo().Version)
+				_, _ = w.Write([]byte(tt.body))
+			}),
+		)
+		t.Cleanup(s.Close)
+
+		a, err := connect(
+			&types.Config{
+				CLI: types.CLIConfig{
+					Address: s.URL,
+					APIKey:  "key",
+					Timeout: time.Minute,
+				},
+			},
+			Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+		)
+		require.NoError(t, err)
+
+		_, err = a.send(
+			documented[anySuccess](),
+			func(c *clientv0.Client) (*http.Response, error) {
+				req, err := http.NewRequestWithContext(
+					t.Context(),
+					http.MethodPost,
+					s.URL+"/x",
+					nil,
+				)
+				if err != nil {
+					return nil, err
+				}
+
+				return c.Client.Do(req)
+			},
+		)
+		require.ErrorContains(
+			t,
+			err,
+			"the server at "+strings.TrimPrefix(
+				s.URL,
+				"http://",
+			)+" sent an answer this CLI cannot read: "+tt.want,
+			tt.name,
+		)
+
+		mu.Lock()
+		require.Equal(t, []string{"GET /api/headscale/v0/version"}, seen, tt.name)
+		mu.Unlock()
+	}
+}
+
+// anySuccess is the generated answer of an operation that names 200, 201
+// and 204 for success, for a case that tests something other than the
+// status.
+type anySuccess struct {
+	JSON200, JSON201 *struct{}
+	Headers204       *struct{}
+}
+
+// shaped is an object of the API as the client has it: a member the
+// document requires, and one it does not.
+type shaped struct {
+	ID   string  `json:"id"`
+	Note *string `json:"note,omitempty"`
+}
+
+// TestShape: a success is taken only in the shape the operation's document
+// gives: no body for NoOutput, and for any other type a JSON object with
+// every member the type requires. A member this build does not know is
+// kept.
+func TestShape(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name   string
+		none   bool
+		dryRun bool
+		status int
+		body   string
+		want   string
+		// notWant is a text the refusal must not hold.
+		notWant string
+	}{
+		{name: "an object with every member", status: 200, body: `{"id": "1"}`},
+		{name: "a member this build does not know", status: 200, body: `{"id": "1", "new": 1}`},
+		{name: "a member this build does not know, beyond float64", status: 200, body: `{"id": "1", "new": 1e309, "deep": [{"n": -1E+400}]}`},
+		{name: "a 204 for an object", status: 204, want: "it has no body."},
+		{name: "null", status: 200, body: "null", want: "it is not an object."},
+		{name: "another object", status: 200, body: `{"healthy": true}`, want: "it has no id."},
+		{name: "a problem in a 200", status: 200, body: `{"status": 403, "title": "Access denied"}`, want: "it has no id."},
+		{name: "a 204 for no output", none: true, status: 204},
+		{name: "a body for no output", none: true, status: 201, body: `{"id": "1"}`, want: "it has a body, and this operation answers with none."},
+		{name: "a member that may be left out, null", status: 200, body: `{"id": "1", "note": null}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := httptest.NewServer(
+				versioned(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Headscale-Version", "dev")
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}),
+			)
+			t.Cleanup(s.Close)
+
+			a, err := connect(
+				&types.Config{
+					CLI: types.CLIConfig{
+						Address: s.URL,
+						APIKey:  "key",
+						Timeout: time.Minute,
+					},
+				},
+				Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+			)
+			require.NoError(t, err)
+
+			send := func(*clientv0.Client) (*http.Response, error) {
+				req, err := http.NewRequestWithContext(
+					t.Context(),
+					http.MethodGet,
+					s.URL+"/x",
+					nil,
+				)
+				if err != nil {
+					return nil, err
+				}
+
+				return a.c.Client.Do(req)
+			}
+
+			if tt.none {
+				_, err = callOf[NoOutput, anySuccess](a, send)
+			} else {
+				_, err = callOf[shaped, anySuccess](a, send)
+			}
+
+			if tt.notWant != "" {
+				require.ErrorContains(t, err, "sent an answer this CLI cannot read: ")
+				require.NotContains(t, err.Error(), tt.notWant)
+
+				return
+			}
+
+			if tt.want == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorContains(t, err, "sent an answer this CLI cannot read: ")
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+// noContent is the generated answer of an operation that names only 204.
+type noContent struct{ Headers204 *struct{} }
+
+// TestStatus: a success is taken only with a status that the document of
+// the operation names, whatever its body; the refusal names both, and a
+// write gets the lines of a change that may have been made.
+func TestStatus(t *testing.T) {
+	t.Parallel()
+
+	const (
+		healthy = `{"healthy": true, "databaseConnectivity": true, "warnings": []}`
+		written = ""
+	)
+
+	health := func(a *API) error { _, err := a.Health(t.Context()); return err }
+	me := func(a *API) error { _, err := a.Me(t.Context()); return err }
+	remove := func(a *API) error {
+		_, err := callOf[NoOutput, noContent](
+			a,
+			func(c *clientv0.Client) (*http.Response, error) {
+				req, err := http.NewRequestWithContext(
+					t.Context(),
+					http.MethodDelete,
+					c.Server+"x",
+					nil,
+				)
+				if err != nil {
+					return nil, err
+				}
+
+				return c.Client.Do(req)
+			},
+		)
+
+		return err
+	}
+
+	for _, tt := range []struct {
+		name   string
+		call   func(*API) error
+		status int
+		body   string
+		want   string
+	}{
+		{name: "GET /health, 200", call: health, status: 200, body: healthy},
+		{name: "GET /health, 201", call: health, status: 201, body: healthy, want: "it is 201 Created, not the 200 OK this operation answers."},
+		{name: "GET /health, 206", call: health, status: 206, body: healthy, want: "it is 206 Partial Content, not the 200 OK this operation answers."},
+		{name: "GET /health, warnings null", call: health, status: 200, body: `{"healthy": true, "databaseConnectivity": true, "warnings": null}`, want: "its warnings is null."},
+		// An item of a list of a declared type is held to that type.
+		{name: "GET /me, a scope null", call: me, status: 200, body: rowOf[clientv0.Me](`{"authorization": {"scopes": ["users", null]}}`), want: "its authorization.scopes[1] is null."},
+		{name: "GET /me, a scope of another kind", call: me, status: 200, body: rowOf[clientv0.Me](`{"authorization": {"scopes": [5]}}`), want: "json: cannot unmarshal number into Me.authorization.scopes.0 of type string."},
+		// The details of a warning are free members: null is a value there.
+		{name: "GET /health, a warning whose details hold a null", call: health, status: 200, body: `{"healthy": true, "databaseConnectivity": true, "warnings": [{"code": "c", "message": "m", "details": {"reason": null, "deep": {"x": null}}}]}`},
+		{name: "GET /health, a warning whose details hold a big number", call: health, status: 200, body: `{"healthy": true, "databaseConnectivity": true, "warnings": [{"code": "c", "message": "m", "details": {"n": 1e400}}]}`},
+		{name: "a delete, 204", call: remove, status: 204},
+		{name: "a delete, 200", call: remove, status: 200, body: `{}`, want: "it is 200 OK, not the 204 No Content this operation answers." + written},
+		{name: "a delete, 202", call: remove, status: 202, body: `{}`, want: "it is 202 Accepted, not the 204 No Content this operation answers." + written},
+		{name: "a delete, 206 that is not JSON", call: remove, status: 206, body: "<html>", want: "it is 206 Partial Content, not the 204 No Content this operation answers." + written},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := httptest.NewServer(
+				versioned(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Headscale-Version", "dev")
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}),
+			)
+			t.Cleanup(s.Close)
+
+			a, err := connect(
+				&types.Config{
+					CLI: types.CLIConfig{
+						Address: s.URL,
+						APIKey:  "key",
+						Timeout: time.Minute,
+					},
+				},
+				Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+			)
+			require.NoError(t, err)
+
+			err = tt.call(a)
+			if tt.want == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.EqualError(
+				t,
+				err,
+				"the server at "+strings.TrimPrefix(
+					s.URL,
+					"http://",
+				)+" sent an answer this CLI cannot read: "+tt.want,
+			)
+		})
+	}
+}
+
+// TestAnswerShapes: for every answer of success of every operation of the
+// generated client, a good answer passes the rule and decodes; each member
+// the type requires, at any depth, is refused when it is missing and,
+// unless its type lets it be null, when it is null, with its path in the
+// sentence. Each item of a list and value of a map whose element type is
+// declared (a subtest names it with that type) is refused when null,
+// unless the type lets it be, and when of the wrong kind. Each place the
+// type leaves open (an any, the values of a map of any) takes null, a
+// nested null, a number no float64 holds and an object.
+func TestAnswerShapes(t *testing.T) {
+	t.Parallel()
+
+	answers, opens, items := 0, 0, 0
+
+	for m := range reflect.TypeFor[clientv0.ClientWithResponsesInterface]().Methods() {
+		for f := range m.Type.Out(0).Elem().Fields() {
+			if !strings.HasPrefix(f.Name, "JSON2") || f.Type.Kind() != reflect.Pointer {
+				continue
+			}
+
+			typ := f.Type.Elem()
+			good := goodOf(typ)
+			answers++
+
+			body, err := json.Marshal(good)
+			require.NoError(t, err)
+			require.Empty(t, shapeOfType(typ, body), "%s: a good answer", m.Name)
+			require.NoError(
+				t,
+				clientv0.DecodeResponse(body, reflect.New(typ).Interface()),
+				"%s: a good answer",
+				m.Name,
+			)
+
+			for _, mb := range members(typ, nil) {
+				p := pathOf(mb.path)
+
+				if mb.open {
+					// The document leaves it open: every value goes, null
+					// at any depth and a number no float64 holds too.
+					for _, v := range []any{nil, map[string]any{"a": map[string]any{"b": nil}}, "BIGNUM", map[string]any{"a": 1}} {
+						body, err := json.Marshal(at(good, mb.path, v))
+						require.NoError(t, err)
+
+						body = bytes.ReplaceAll(
+							body,
+							[]byte(`"BIGNUM"`),
+							[]byte(`1e400`),
+						)
+						require.Empty(
+							t,
+							shapeOfType(typ, body),
+							"%s %s = %s",
+							m.Name,
+							p,
+							body,
+						)
+						require.NoError(
+							t,
+							clientv0.DecodeResponse(body, reflect.New(typ).Interface()),
+							"%s %s = %s",
+							m.Name,
+							p,
+							body,
+						)
+					}
+
+					opens++
+
+					continue
+				}
+
+				if mb.item != nil {
+					items++
+
+					t.Run(m.Name+" "+p+" of "+mb.item.String(), func(t *testing.T) {
+						null, err := json.Marshal(at(good, mb.path, nil))
+						require.NoError(t, err)
+
+						want := "its " + p + " is null"
+						if mb.nullable {
+							want = ""
+						}
+
+						require.Equal(t, want, shapeOfType(typ, null), "null")
+
+						wrong, err := json.Marshal(
+							at(good, mb.path, kindOtherThan(mb.item)),
+						)
+						require.NoError(t, err)
+
+						if shapeOfType(typ, wrong) == "" {
+							require.Error(
+								t,
+								clientv0.DecodeResponse(
+									wrong,
+									reflect.New(typ).Interface(),
+								),
+								"a value of the wrong kind: %s",
+								wrong,
+							)
+						}
+					})
+
+					continue
+				}
+
+				missing, err := json.Marshal(at(good, mb.path, dropped{}))
+				require.NoError(t, err)
+				require.Equal(
+					t,
+					"it has no "+p,
+					shapeOfType(typ, missing),
+					"%s %s missing",
+					m.Name,
+					p,
+				)
+
+				null, err := json.Marshal(at(good, mb.path, nil))
+				require.NoError(t, err)
+
+				want := "its " + p + " is null"
+				if mb.nullable {
+					want = ""
+				}
+
+				require.Equal(t, want, shapeOfType(typ, null), "%s %s null", m.Name, p)
+			}
+		}
+	}
+
+	require.Positive(t, answers)
+	require.Positive(t, opens, "no open place in the answers")
+	require.Positive(t, items, "no list or map in the answers")
+}
+
+// kindOtherThan is a JSON value of a kind that t does not take.
+func kindOtherThan(t reflect.Type) any {
+	t, _ = unwrap(t)
+	if t.Kind() == reflect.String || t == reflect.TypeFor[time.Time]() {
+		return 5
+	}
+
+	return "x"
+}
+
+// member is a member of an answer type at any depth.
+type member struct {
+	path     []any // a name, or an index of a list or a key of a map
+	nullable bool
+	// open is a place the type leaves open: any value goes there.
+	open bool
+	// item is the element type of the list or map this is an item of.
+	item reflect.Type
+}
+
+// pathOf is path as a sentence names it: a.b[0]["k"].
+func pathOf(path []any) string {
+	var b strings.Builder
+
+	for _, p := range path {
+		switch p := p.(type) {
+		case int:
+			b.WriteString("[" + strconv.Itoa(p) + "]")
+		case mapKey:
+			b.WriteString("[" + strconv.Quote(string(p)) + "]")
+		default:
+			if b.Len() > 0 {
+				b.WriteString(".")
+			}
+
+			b.WriteString(p.(string)) //nolint:forcetypeassert // a name
+		}
+	}
+
+	return b.String()
+}
+
+// members are the members t declares, at every depth, and the places it
+// leaves open.
+func members(t reflect.Type, path []any) []member {
+	t, _ = unwrap(t)
+
+	switch {
+	case t == reflect.TypeFor[time.Time]():
+		return nil
+	case open(t):
+		return []member{{path: path, open: true}}
+	case t.Kind() == reflect.Slice || t.Kind() == reflect.Map:
+		p := append(slices.Clone(path), any(0))
+		if t.Kind() == reflect.Map {
+			p = append(slices.Clone(path), mapKey("k"))
+		}
+
+		e, nullable := unwrap(t.Elem())
+		if open(e) {
+			return []member{{path: p, open: true}}
+		}
+
+		// An item of a list or a value of a map is held to its element type.
+		return append(
+			[]member{{path: p, nullable: nullable, item: t.Elem()}},
+			members(t.Elem(), p)...)
+	case t.Kind() == reflect.Interface:
+		return []member{{path: path, open: true}}
+	case t.Kind() != reflect.Struct:
+		return nil
+	}
+
+	var out []member
+
+	for f := range t.Fields() {
+		name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "" || name == "-" || !f.IsExported() ||
+			strings.Contains(opts, "omitempty") {
+			continue
+		}
+
+		p := append(slices.Clone(path), name)
+		_, nullable := unwrap(f.Type)
+
+		if !open(f.Type) {
+			out = append(out, member{path: p, nullable: nullable})
+		}
+
+		out = append(out, members(f.Type, p)...)
+	}
+
+	return out
+}
+
+// dropped is the value at which at removes a member.
+type dropped struct{}
+
+// at puts value at path in a copy of good, or removes the member there
+// when value is dropped.
+func at(v any, path []any, value any) any {
+	switch c := v.(type) {
+	case map[string]any:
+		out := maps.Clone(c)
+		key := path[0]
+
+		if k, ok := key.(mapKey); ok {
+			key = string(k)
+		}
+
+		name := key.(string) //nolint:forcetypeassert // a name or a key
+
+		if len(path) == 1 {
+			if _, drop := value.(dropped); drop {
+				delete(out, name)
+			} else {
+				out[name] = value
+			}
+
+			return out
+		}
+
+		out[name] = at(c[name], path[1:], value)
+
+		return out
+	case []any:
+		out := slices.Clone(c)
+		if len(path) == 1 {
+			out[0] = value
+
+			return out
+		}
+
+		out[0] = at(c[0], path[1:], value)
+
+		return out
+	}
+
+	return v
+}
+
+// mapKey is a key of a map in the path of a member.
+type mapKey string
+
+// TestOneRule: every answer of the API passes judge, in answer: answer
+// is called only by callOf and send, send only by a walk, and judge only
+// by answer and the probe of a first write. A new call that goes round
+// the rule fails here.
+func TestOneRule(t *testing.T) {
+	t.Parallel()
+
+	allowed := map[string][]string{
+		"answer": {"callOf", "send", "pagesOf"},
+		"send":   {"pagesOf", "walkOf"},
+		"judge":  {"answer", "RoundTrip"},
+	}
+
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+
+	fset := token.NewFileSet()
+
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		require.NoError(t, err)
+
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+
+				var called string
+
+				switch e := c.Fun.(type) {
+				case *ast.Ident:
+					called = e.Name
+				case *ast.SelectorExpr:
+					called = e.Sel.Name
+				}
+
+				if callers, ok := allowed[called]; ok {
+					require.Contains(
+						t,
+						callers,
+						fn.Name.Name,
+						"%s calls %s: it must go through the rule",
+						fset.Position(c.Pos()),
+						called,
+					)
+				}
+
+				return true
+			})
+		}
+	}
+}
+
+// TestDocumented: the statuses of success are read off the generated
+// answer of the operation.
+func TestDocumented(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, []int{200}, documented[clientv0.GetHealthResponse]())
+	require.Equal(t, []int{200, 201, 204}, documented[anySuccess]())
+}
+
+// TestDialEnds: the retries of a dial to a socket that is not there end
+// with cli.timeout, also when the context of the dial does not: the
+// transport dials apart from the request.
+func TestDialEnds(t *testing.T) {
+	t.Parallel()
+
+	s := &socket{
+		path:    filepath.Join(t.TempDir(), "none.sock"),
+		timeout: 60 * time.Millisecond,
+	}
+	done := make(chan error, 1)
+
+	go func() {
+		//nolint:usetesting // the transport's dial context never ends
+		_, err := s.dial(context.Background())
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, syscall.ENOENT)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the dial still retries after cli.timeout")
+	}
+}
