@@ -47,3 +47,13 @@ func TestPublicClientExactNames(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, clientv0.ProblemCode("unauthenticated"), p.ApplicationproblemJSON401.Code)
 }
+
+// TestPublicClientExactNamesInAPage: so does a row of a list page.
+func TestPublicClientExactNamesInAPage(t *testing.T) {
+	t.Parallel()
+
+	l, err := answering(t, http.StatusOK, `{"users":[{"id":"1","name":"alpha","Name":"beta"}]}`).
+		ListUsersWithResponse(t.Context(), nil)
+	require.NoError(t, err)
+	require.Equal(t, "alpha", l.JSON200.Users[0].Name)
+}
