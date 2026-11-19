@@ -419,6 +419,15 @@ func FuzzTab(f *testing.F) {
 			isFlag := strings.HasPrefix(word, "-") && o.word == t0.long(word) &&
 				(o.kind == "unknown-flag" || o.kind == "flag-repeated" || o.kind == "bad-value")
 
+			// Tab goes on in a list that mixes plain and signed items; the
+			// run refuses the mix (003-cmdline E6, kit Q35).
+			if o.kind == "bad-value" {
+				_, _, err := t0.check(append(slices.Clone(words), word))
+				if err != nil && strings.Contains(err.Error(), mixedColumns) {
+					continue
+				}
+			}
+
 			if (isCmd || isFlag) && before.word != o.word {
 				t.Fatalf(
 					"Tab offered %q after %q; the run refuses it: %s",

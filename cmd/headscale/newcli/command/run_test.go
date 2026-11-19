@@ -57,6 +57,42 @@ func TestReuseDeclarations(t *testing.T) {
 	require.Equal(t, []string{"ls"}, got[0].Aliases)
 }
 
+// TestReuseListColumns: columns changed after the build do not change what
+// a list filters and shows.
+func TestReuseListColumns(t *testing.T) {
+	t.Parallel()
+
+	cols := slices.Clone(itemColumns)
+	list := NewList(ListSpec[NoInput, item]{
+		Name:    "list",
+		Short:   "List items",
+		Long:    "List items.",
+		Example: []string{"prog list"},
+		NoRows:  "No items.",
+		Local:   true,
+		Columns: cols,
+		Run:     func(Ctx, NoInput) ([]item, error) { return []item{{ID: "1", Name: "2"}, {ID: "2", Name: "1"}}, nil },
+	})
+	tree, err := Build("prog", "Items", list)
+	require.NoError(t, err)
+
+	cols[1].Field = "id"
+
+	var stdout, stderr bytes.Buffer
+
+	require.Equal(
+		t,
+		0,
+		Run(
+			tree,
+			[]string{"list", "--filter=name=1", "--columns=id"},
+			Env{Stdout: &stdout, Stderr: &stderr},
+		),
+		stderr.String(),
+	)
+	require.Equal(t, "ID\n2\n", stdout.String())
+}
+
 var errBroken = errors.New("it broke")
 
 // testTree is a tree of local commands that shows every way the builder
@@ -80,6 +116,7 @@ func testTree(t *testing.T) *Tree {
 					Aliases: []string{"ls"},
 					Local:   true,
 					Columns: itemColumns,
+					NoRows:  "No items.",
 					Run:     func(Ctx, NoInput) ([]item, error) { return []item{{"1", "apple"}, {"2", ""}}, nil },
 				}),
 				New(Spec[getIn, item]{
@@ -196,8 +233,8 @@ Examples:
 }
 
 // fakeServer answers like v0, with a field this build does not know in
-// every object: /health changes with each call, /items has two pages, and
-// DELETE /thing has no body.
+// every object: /health changes with each call, /items has two pages,
+// /broken fails on its second page, and DELETE /thing has no body.
 func fakeServer(t *testing.T) string {
 	t.Helper()
 
@@ -218,6 +255,17 @@ func fakeServer(t *testing.T) string {
 			)
 		case r.URL.Path == "/items":
 			_, _ = w.Write([]byte(`{"items": [{"id": "2", "name": "b", "x": 2}]}`))
+		case r.URL.Path == "/broken" && r.URL.Query().Get("pageToken") == "":
+			_, _ = w.Write(
+				[]byte(`{"broken": [{"id": "1", "name": "a"}], "nextPageToken": "p2"}`),
+			)
+		case r.URL.Path == "/broken":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write(
+				[]byte(
+					`{"code": "internal", "status": 500, "title": "Internal", "requestId": "r1"}`,
+				),
+			)
 		default:
 			n := calls.Add(1)
 			_, _ = fmt.Fprintf(
@@ -233,10 +281,12 @@ func fakeServer(t *testing.T) string {
 	return s.URL
 }
 
-func listItems(c Ctx) ([]item, error) {
+func listItems(c Ctx) ([]item, error) { return listOfPath(c, "items") }
+
+func listOfPath(c Ctx, path string) ([]item, error) {
 	return walkOf[item, anySuccess](
 		c.API,
-		"items",
+		path,
 		func(cl *clientv0.Client, p page) (*http.Response, error) {
 			token := ""
 			if p.token != nil {
@@ -246,7 +296,7 @@ func listItems(c Ctx) ([]item, error) {
 			req, err := http.NewRequestWithContext(
 				c,
 				http.MethodGet,
-				cl.Server+"items?pageToken="+token,
+				cl.Server+path+"?pageToken="+token,
 				nil,
 			)
 			if err != nil {
@@ -312,12 +362,22 @@ func TestJSONIsTheAnswer(t *testing.T) {
 			Long:    "S.",
 			Example: []string{"prog items"},
 			Columns: itemColumns,
+			NoRows:  "No items.",
 			Run: func(c Ctx, _ NoInput) ([]item, error) {
 				rows, err := listItems(c)
 				slices.Reverse(rows)
 
 				return rows, err
 			},
+		}),
+		NewList(ListSpec[NoInput, item]{
+			Name:    "broken",
+			Short:   "S",
+			Long:    "S.",
+			Example: []string{"prog broken"},
+			Columns: itemColumns,
+			NoRows:  "No items.",
+			Run:     func(c Ctx, _ NoInput) ([]item, error) { return listOfPath(c, "broken") },
 		}),
 		New(Spec[NoInput, item]{
 			Name:    "item",
@@ -382,6 +442,9 @@ func TestJSONIsTheAnswer(t *testing.T) {
 		{line: "item -o json", stdout: "{\n  \"id\": \"2\",\n  \"name\": \"b\",\n  \"x\": 2\n}\n"},
 		// An empty --config is a mistake, not a fall back to HEADSCALE_CONFIG.
 		{line: "items --config=", stderr: "Error: \"\" is not a valid --config: it takes a path.\n", code: 1},
+		// A page that fails in the middle prints no part of the list.
+		{line: "broken", stderr: "Error: the server had an internal error. Its log has the request r1.\n", code: 1},
+		{line: "broken -o json", stderr: "Error: the server had an internal error. Its log has the request r1.\n", code: 1},
 		{line: "remove", stdout: "removed\n"},
 		{line: "remove -o json"},
 	} {
