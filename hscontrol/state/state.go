@@ -277,7 +277,7 @@ type State struct {
 	persistMu sync.Mutex
 
 	// userUpdateMu keeps committed user changes and cached copies in the same order.
-	userUpdateMu sync.Mutex
+	userUpdateMu sync.RWMutex
 
 	// policyUsersMu orders user-list reads with SetUsers, so a list read
 	// before a commit cannot replace one read after it.
@@ -634,7 +634,11 @@ func (s *State) reloadPolicyLocked() (bool, bool, error) {
 // an identity provider and for /api/v1; a local user of API v0 is
 // [State.CreateLocalUser], which checks its texts.
 func (s *State) CreateUser(user types.User) (*types.User, change.Change, error) {
-	if err := s.db.DB.Save(&user).Error; err != nil { //nolint:noinlineerr
+	s.userUpdateMu.Lock()
+	err := s.db.DB.Save(&user).Error
+	s.userUpdateMu.Unlock()
+
+	if err != nil {
 		return nil, change.Change{}, fmt.Errorf("creating user: %w", err)
 	}
 
@@ -895,6 +899,12 @@ func (s *State) GetUserByID(userID types.UserID) (*types.User, error) {
 	return s.db.GetUserByID(userID)
 }
 
+// GetUserByIDContext is [State.GetUserByID] for a request: it gives up when
+// ctx ends.
+func (s *State) GetUserByIDContext(ctx context.Context, userID types.UserID) (*types.User, error) {
+	return hsdb.GetUserByID(s.db.DB.WithContext(ctx), userID)
+}
+
 // GetUserByName retrieves a user by name.
 func (s *State) GetUserByName(name string) (*types.User, error) {
 	return s.db.GetUserByName(name)
@@ -918,8 +928,19 @@ func (s *State) ListNodesByUsers(ids []types.UserID) map[types.UserID]views.Slic
 
 // ListUsersPage retrieves at most limit users matching filter, in ID order,
 // after the user with ID after.
-func (s *State) ListUsersPage(filter *types.User, after types.UserID, limit int) ([]types.User, error) {
-	return hsdb.ListUsersPage(s.db.DB, filter, after, limit)
+func (s *State) ListUsersPage(ctx context.Context, filter *types.User, after types.UserID, limit int) ([]types.User, error) {
+	return hsdb.ListUsersPage(s.db.DB.WithContext(ctx), filter, after, limit)
+}
+
+// UsersMoment holds off every write of a user until the returned release
+// runs, so the users a read takes from the database, the copies the NodeStore
+// holds of them and the nodes they own are of one moment: that of the
+// NodeStore snapshot it takes. Nodes may come and change meanwhile; they show
+// in a later snapshot. A caller must not hold it twice.
+func (s *State) UsersMoment() func() {
+	s.userUpdateMu.RLock()
+
+	return s.userUpdateMu.RUnlock
 }
 
 // ListAllUsers retrieves all users in the system.

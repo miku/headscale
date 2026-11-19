@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -143,6 +144,47 @@ func TestLoadedDuplicateNamesAreResolvedInMemory(t *testing.T) {
 		}
 
 		require.NoError(t, s.Close())
+	}
+}
+
+// TestUserReadsTakeTheirContext: a read of users whose request ended does not
+// wait for the database connection: with SQLite's one connection held, it
+// returns at once.
+func TestUserReadsTakeTheirContext(t *testing.T) {
+	s, err := NewState(persistTestConfig(t.TempDir() + "/headscale.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	user := s.CreateUserForTest("alice")
+
+	held := s.db.DB.Begin()
+	require.NoError(t, held.Error)
+
+	defer held.Rollback()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for name, read := range map[string]func() error{
+		"page": func() error {
+			_, err := s.ListUsersPage(ctx, &types.User{}, 0, 10)
+			return err
+		},
+		"by ID": func() error {
+			_, err := s.GetUserByIDContext(ctx, types.UserID(user.ID))
+			return err
+		},
+	} {
+		done := make(chan error, 1)
+
+		go func() { done <- read() }()
+
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled, name)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s waited for the connection", name)
+		}
 	}
 }
 
