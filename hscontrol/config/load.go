@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1323,8 +1324,6 @@ func scalarHook(from, to reflect.Value) (any, error) {
 }
 
 func toDuration(v reflect.Value) (any, error) {
-	unit := &types.ConfigError{Reason: "needs a unit", Hint: `write the unit, e.g. "30s", "5m" or "90d"`}
-
 	if v.Kind() != reflect.String {
 		if _, ok := util.ScalarText(v); !ok || v.Kind() == reflect.Bool {
 			return v.Interface(), nil
@@ -1334,13 +1333,65 @@ func toDuration(v reflect.Value) (any, error) {
 			return time.Duration(0), nil
 		}
 
-		return nil, unit
+		return nil, noUnit()
 	}
 
-	s := v.String()
+	d, err := ParseDuration(v.String())
+	if err != nil {
+		return nil, err
+	}
 
-	d, err := time.ParseDuration(s)
-	if err == nil {
+	return d, nil
+}
+
+const unitHint = `write the unit, e.g. "30s", "5m" or "90d"`
+
+func noUnit() error { return &types.ConfigError{Reason: "needs a unit", Hint: unitHint} }
+
+var durationPart = regexp.MustCompile(`^[0-9.]+[^0-9.]+`)
+
+// parseGoDuration is time.ParseDuration component by component: its sum
+// wraps past 2^64 back into range ("9223372036854775808ns" twice is 0), so
+// each addition is checked against the bounds first.
+func parseGoDuration(s string) (time.Duration, bool) {
+	sign := ""
+	if len(s) > 0 && (s[0] == '-' || s[0] == '+') {
+		sign, s = s[:1], s[1:]
+	}
+
+	if s == "0" {
+		return 0, true
+	}
+
+	var total time.Duration
+
+	for {
+		part := durationPart.FindString(s)
+		if part == "" {
+			return 0, false
+		}
+
+		d, err := time.ParseDuration(sign + part)
+		if err != nil || d > 0 && total > math.MaxInt64-d || d < 0 && total < math.MinInt64-d {
+			return 0, false
+		}
+
+		total += d
+
+		s = s[len(part):]
+		if s == "" {
+			return total, true
+		}
+	}
+}
+
+// ParseDuration reads a duration as the config file writes it: the units
+// of Go (ns to h) and of Prometheus (d, w, y), combined from large to
+// small. The CLI reads its time values with it too, so a duration means
+// the same in both.
+func ParseDuration(s string) (time.Duration, error) {
+	d, ok := parseGoDuration(s)
+	if ok {
 		return d, nil
 	}
 
@@ -1351,10 +1402,10 @@ func toDuration(v reflect.Value) (any, error) {
 
 	_, err = strconv.ParseFloat(s, 64)
 	if err == nil {
-		return nil, unit
+		return 0, noUnit()
 	}
 
-	return nil, &types.ConfigError{Reason: "is not a duration", Hint: unit.Hint}
+	return 0, &types.ConfigError{Reason: "is not a duration", Hint: unitHint}
 }
 
 func toBool(v reflect.Value) (any, error) {
