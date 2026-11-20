@@ -815,6 +815,10 @@ func (a *API) answer(
 	}
 
 	if resp.StatusCode/100 != 2 {
+		if resp.StatusCode/100 == 5 && resp.Request.Method != http.MethodGet {
+			return nil, &faultAfterWriteError{problemOf(resp.StatusCode, body)}
+		}
+
 		return nil, problemOf(resp.StatusCode, body)
 	}
 
@@ -827,6 +831,12 @@ func (a *API) answer(
 
 	return bytes.TrimSpace(body), nil
 }
+
+// unreadableError is an answer the CLI cannot read: what the server did is
+// not known.
+type unreadableError struct{ text string }
+
+func (e *unreadableError) Error() string { return e.text }
 
 // callError keeps an error of the version check, which already says what
 // to do, and names the server for any other.
