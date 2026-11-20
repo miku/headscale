@@ -32,6 +32,18 @@ func KitModel(tb testing.TB, hs *Tree) *Tree {
 // Outcome is what the builder makes of argv, as the kit compares it.
 func Outcome(t *Tree, argv []string) string { return outcome(t, argv).String() }
 
+// Valid is the mistake Run finds in argv before any call: the parser's,
+// the builder's, or a value that its type refuses. nil for a line that
+// would run, and for help.
+func Valid(t *Tree, argv []string) error {
+	line, step, err := t.check(argv)
+	if err != nil || step != stepRun {
+		return err
+	}
+
+	return t.leaves[strings.Join(line.Command.Path, " ")].valid(line)
+}
+
 // Want writes an expected outcome as Outcome writes one.
 func Want(
 	kind string,
@@ -58,6 +70,67 @@ func Paths(t *Tree) []string {
 	walk = func(c *cmdline.Info) {
 		if len(c.Path) > 0 {
 			out = append(out, strings.Join(c.Path, " "))
+		}
+
+		for _, s := range c.Commands {
+			walk(s)
+		}
+	}
+	walk(t.parser.Root())
+
+	return out
+}
+
+// Texts is every text a person wrote for the help and the reference page:
+// the root's line, the help of each group and command, its long text and
+// examples, and the help of each flag, argument and column.
+func Texts(t *Tree) []string {
+	out := []string{t.short}
+
+	var walk func(*cmdline.Info)
+
+	walk = func(c *cmdline.Info) {
+		out = append(out, c.Help)
+
+		for _, f := range c.Flags {
+			out = append(out, f.Help)
+		}
+
+		for _, a := range c.Args {
+			out = append(out, a.Help)
+		}
+
+		if l, ok := t.leaves[strings.Join(c.Path, " ")]; ok {
+			out = append(out, l.long, l.noRows, l.filter)
+			out = append(out, l.example...)
+
+			for _, ci := range l.info {
+				out = append(out, ci.Help)
+			}
+		}
+
+		for _, s := range c.Commands {
+			walk(s)
+		}
+	}
+	walk(t.parser.Root())
+
+	return out
+}
+
+// Defaults is the "(default …)" the help appends for each flag of the tree
+// that has a default.
+func Defaults(t *Tree) []string {
+	var (
+		out  []string
+		walk func(*cmdline.Info)
+	)
+
+	walk = func(c *cmdline.Info) {
+		for _, f := range c.Flags {
+			if f.Default != "" {
+				out = append(out, " (default "+f.Default+")")
+			}
 		}
 
 		for _, s := range c.Commands {
