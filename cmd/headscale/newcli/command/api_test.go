@@ -1002,6 +1002,9 @@ func TestStatus(t *testing.T) {
 		return err
 	}
 
+	deleteNode := func(a *API) error { return a.DeleteNode(t.Context(), "3") }
+	getNode := func(a *API) error { _, err := a.GetNode(t.Context(), "3"); return err }
+
 	for _, tt := range []struct {
 		name   string
 		call   func(*API) error
@@ -1023,6 +1026,16 @@ func TestStatus(t *testing.T) {
 		{name: "a delete, 200", call: remove, status: 200, body: `{}`, want: "it is 200 OK, not the 204 No Content this operation answers." + written},
 		{name: "a delete, 202", call: remove, status: 202, body: `{}`, want: "it is 202 Accepted, not the 204 No Content this operation answers." + written},
 		{name: "a delete, 206 that is not JSON", call: remove, status: 206, body: "<html>", want: "it is 206 Partial Content, not the 204 No Content this operation answers." + written},
+		{name: "DELETE /nodes/3, 204", call: deleteNode, status: 204},
+		// The values of attributes are strings (map[string]string): a null
+		// is not one, though the typed decode would read it as "".
+		{name: "GET /nodes/3, an attribute null", call: getNode, status: 200, body: rowOf[clientv0.Node](`{"id": "3", "attributes": {"rack": null}}`), want: `its attributes["rack"] is null.`},
+		{name: "GET /nodes/3, an attribute of another kind", call: getNode, status: 200, body: rowOf[clientv0.Node](`{"id": "3", "attributes": {"rack": 5}}`), want: "json: cannot unmarshal number into Go struct field Node.attributes.rack of type string."},
+		{name: "GET /nodes/3, an attribute", call: getNode, status: 200, body: rowOf[clientv0.Node](`{"id": "3", "attributes": {"rack": "top"}}`)},
+		{name: "DELETE /nodes/3, 200", call: deleteNode, status: 200, body: `{"id": "3"}`, want: "it is 200 OK, not the 204 No Content this operation answers." + written},
+		{name: "DELETE /nodes/3, 201", call: deleteNode, status: 201, body: `{"id": "3"}`, want: "it is 201 Created, not the 204 No Content this operation answers." + written},
+		{name: "DELETE /nodes/3, 202", call: deleteNode, status: 202, body: `{"id": "3"}`, want: "it is 202 Accepted, not the 204 No Content this operation answers." + written},
+		{name: "DELETE /nodes/3, 206", call: deleteNode, status: 206, body: `{"id": "3"}`, want: "it is 206 Partial Content, not the 204 No Content this operation answers." + written},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -1942,6 +1955,85 @@ func TestIfMatch(t *testing.T) {
 	}{guarded{ID: "12", Revision: "r2"}}))
 	require.Equal(t, new(`"r2"`), a.ifMatch("12"))
 	require.Nil(t, a.ifMatch("13"), "another entity")
+}
+
+// TestEveryIfMatchIsSent: every call that fills the parameters of an
+// operation that takes If-Match fills it with ifMatch, so a write that
+// the server can guard by the revision always is. An operation that takes
+// none, such as update-client, gets none.
+func TestEveryIfMatchIsSent(t *testing.T) {
+	t.Parallel()
+
+	gen, err := parser.ParseFile(
+		token.NewFileSet(),
+		"../../../../gen/client/headscale/v0/client.gen.go",
+		nil,
+		0,
+	)
+	require.NoError(t, err)
+
+	takes := map[string]bool{}
+
+	ast.Inspect(gen, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return true
+		}
+
+		st, ok := ts.Type.(*ast.StructType)
+		if ok && strings.HasSuffix(ts.Name.Name, "Params") {
+			for _, f := range st.Fields.List {
+				for _, name := range f.Names {
+					takes[ts.Name.Name] = takes[ts.Name.Name] || name.Name == "IfMatch"
+				}
+			}
+		}
+
+		return true
+	})
+
+	src, err := parser.ParseFile(token.NewFileSet(), "api.go", nil, 0)
+	require.NoError(t, err)
+
+	sent := 0
+
+	ast.Inspect(src, func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+
+		sel, ok := lit.Type.(*ast.SelectorExpr)
+		if !ok || !takes[sel.Sel.Name] {
+			return true
+		}
+
+		has := slices.ContainsFunc(lit.Elts, func(e ast.Expr) bool {
+			kv, ok := e.(*ast.KeyValueExpr)
+			if !ok {
+				return false
+			}
+
+			key, _ := kv.Key.(*ast.Ident)
+			call, _ := kv.Value.(*ast.CallExpr)
+			fn, _ := call.Fun.(*ast.SelectorExpr)
+
+			return key != nil && key.Name == "IfMatch" && fn != nil &&
+				fn.Sel.Name == "ifMatch"
+		})
+		require.True(
+			t,
+			has,
+			"clientv0.%s takes If-Match and api.go does not send a.ifMatch(id)",
+			sel.Sel.Name,
+		)
+
+		sent++
+
+		return true
+	})
+
+	require.Positive(t, sent, "no operation that takes If-Match")
 }
 
 // TestGuardOf: the target is the first argument that is an entity; one
