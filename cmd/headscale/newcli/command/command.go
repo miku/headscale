@@ -29,6 +29,7 @@ import (
 	"github.com/juanfont/headscale/cmd/headscale/newcli/table"
 	"github.com/juanfont/headscale/cmdline"
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
+	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"golang.org/x/term"
 )
@@ -48,7 +49,8 @@ type Spec[In, Out any] struct {
 	// Aliases are only ls, rm and approve.
 	Aliases []string
 	// OldNames are the paths this command had before the redesign, such as
-	// "health"; an unknown command that is one of them points here.
+	// "health"; an unknown command that is one of them points here. One may
+	// end in the flags that the old command meant: "dumpConfig --running".
 	OldNames []string
 
 	// Local is a command that needs no server.
@@ -61,6 +63,15 @@ type Spec[In, Out any] struct {
 	// NoJSON is a test tool that prints one fixed format: it takes no
 	// --output.
 	NoJSON bool
+	// IgnoresConfig decides, for a command with ReadsConfig, that this
+	// input reads no config, such as a check of a file it names: --config
+	// and HEADSCALE_CONFIG are not looked at then.
+	IgnoresConfig func(in In) bool
+	// MissingConfig runs when the config file that --config or
+	// HEADSCALE_CONFIG names does not exist, before the run ends with the
+	// base's sentence: serve logs what the environment warns about, as it
+	// does for a file it loads.
+	MissingConfig func(c Ctx)
 	// NeedsChange is a command whose Opt flags each change a field, such as
 	// a set: a line that gives none of them is refused before any call.
 	NeedsChange bool
@@ -174,6 +185,56 @@ type NoOutput struct{}
 // prints nothing, as for NoOutput.
 type Said struct{ What string }
 
+// Text is the result of a local command that prints a text and no object,
+// such as a generated file: it is printed as a Verbatim text is, so it
+// holds its own line ends, and the command has no --output. Only a Local
+// spec may have it: a server command prints the server's answer.
+type Text string
+
+// Failed is what a Run returns with its Text when the text is printed and
+// the run fails all the same, such as a report with a line that failed:
+// the builder prints the text, then err. With any other result it is err
+// alone, so a server command's error stays the server's, and no secret is
+// printed past its rule. Failed(nil) is nil.
+func Failed(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return &failure{err: err}
+}
+
+type failure struct{ err error }
+
+func (f *failure) Error() string { return f.err.Error() }
+func (f *failure) Unwrap() error { return f.err }
+
+// ExitCode is err, ending the run with code in place of 1, for a command
+// whose exit code a caller reads, such as serve under systemd. Only a Local
+// spec has it; elsewhere, and for a code outside 1 to 255, the run exits 1
+// as for any error. ExitCode(code, nil) is nil.
+func ExitCode(code int, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return &exitError{code: code, err: err}
+}
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+
+// codedError is an ExitCode that the builder took: the only one Run reads.
+type codedError exitError
+
+func (e *codedError) Error() string { return e.err.Error() }
+func (e *codedError) Unwrap() error { return e.err }
+
 // Opt is a value that may be left out; [Opt.Get] says whether it was given.
 // As an argument it makes the argument optional.
 type Opt[T any] = cmdline.Opt[T]
@@ -188,7 +249,8 @@ type Ctx struct {
 
 	// API is the v0 client; nil for a command that needs no server.
 	API *API
-	// ConfigFile is what --config or HEADSCALE_CONFIG names; "" for none.
+	// ConfigFile is what --config or HEADSCALE_CONFIG names; "" for none,
+	// and for a run that reads no config.
 	ConfigFile string
 
 	// Environ is the environment, for a command that reads the config.
@@ -232,6 +294,8 @@ type Ctx struct {
 	now      func() time.Time
 	build    *types.VersionInfo
 	releases func(context.Context) ([]string, error)
+	// tree is the tree that runs, for the pages generated from it.
+	tree *Tree
 }
 
 // Note writes a line for the human to stderr. With -o json it writes
@@ -261,12 +325,8 @@ func (c Ctx) Stdin() io.Reader {
 	return c.stdin
 }
 
-// maxRead is the most ReadFile reads: more than any file a command takes,
-// and an end for a device that never ends, such as /dev/zero.
-const maxRead = 16 << 20
-
-// ReadFile is the file p, or stdin for -, whole, at most 16 MiB, and
-// UTF-8 text: every file a command takes is a text, and the server reads
+// ReadFile is the file p, or stdin for -, whole, at most the
+// config.MaxFileSize that a check reads, and UTF-8 text: every file a command takes is a text, and the server reads
 // no other. Its error is a sentence that names the file as typed, and
 // stdin as (stdin). Stdin on a terminal says on stderr how to end it.
 func (c Ctx) ReadFile(p Path) ([]byte, error) {
@@ -311,18 +371,14 @@ func (c Ctx) ReadFile(p Path) ([]byte, error) {
 		r = f
 	}
 
-	b, err := io.ReadAll(io.LimitReader(r, maxRead+1))
+	b, err := config.ReadAtMost(name, r, config.MaxFileSize)
 
 	switch {
+	case errors.Is(err, config.ErrTooLarge):
+		return nil, fmt.Errorf("%w.", err) //nolint:staticcheck // a sentence of the CLI
 	case err != nil:
 		//nolint:err113,staticcheck // a sentence of the CLI
 		return nil, fmt.Errorf("the file %s cannot be read: %s.", name, causeOf(err))
-	case len(b) > maxRead:
-		//nolint:err113,staticcheck // a sentence of the CLI
-		return nil, fmt.Errorf(
-			"%s is larger than 16 MiB, more than a command reads.",
-			name,
-		)
 	case !utf8.Valid(b):
 		//nolint:err113,staticcheck // a sentence of the CLI
 		return nil, fmt.Errorf(
@@ -373,6 +429,11 @@ func fromStdin(line *cmdline.Line) bool {
 
 	return false
 }
+
+// ServerOutput is stdout for the log of a server that a command runs, as
+// serve does: past the rule at the edge, since a log is no sentence of the
+// CLI, and written while the command runs.
+func (c Ctx) ServerOutput() io.Writer { return c.raw }
 
 // Now is the time the command runs at.
 func (c Ctx) Now() time.Time { return c.now() }
@@ -434,6 +495,9 @@ type Env struct {
 	// Releases lists the release tags of headscale; nil gives no update
 	// hint. Only main sets it, so no test reaches the network.
 	Releases func(ctx context.Context) ([]string, error)
+	// Context ends a command that runs until it is stopped, such as serve,
+	// as a signal does; nil is context.Background(). A test stops it so.
+	Context context.Context //nolint:containedctx // the run's own, by design
 }
 
 // terminal reports whether f is a terminal; /dev/null is a character

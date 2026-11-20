@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -145,6 +146,20 @@ func (a *API) Health(ctx context.Context) (clientv0.Health, error) {
 		a,
 		func(c *clientv0.Client) (*http.Response, error) { return c.GetHealth(ctx) },
 	)
+}
+
+// Config is GET /config: the running configuration as YAML, as the server
+// wrote it, with the documentation as comments when docs is set. It is the
+// one operation whose success is not JSON, so it alone calls answer itself.
+func (a *API) Config(ctx context.Context, docs bool) (Text, error) {
+	want := documented[clientv0.GetConfigResponse]()
+	want.yaml = true
+
+	body, err := a.answer(want, func(c *clientv0.Client) (*http.Response, error) {
+		return c.GetConfig(ctx, &clientv0.GetConfigParams{Docs: &docs})
+	}, nil)
+
+	return Text(body), err
 }
 
 // ListUsers is every page of GET /users.
@@ -809,16 +824,24 @@ func pagesOf[Row, R any](
 // send makes one request and returns the body of an answer of one of the
 // statuses want, trimmed.
 func (a *API) send(
-	want []int,
+	want success,
 	do func(*clientv0.Client) (*http.Response, error),
 ) ([]byte, error) {
 	return a.answer(want, do, nil)
 }
 
+// success is what the API's document names for the answer of success of
+// an operation: its statuses, and whether it is YAML, which only GET
+// /config answers; every other is JSON.
+type success struct {
+	statuses []int
+	yaml     bool
+}
+
 // documented are the statuses of success that the API's document names
 // for the operation whose answer the generated client reads as R: R has a
 // field JSON<status> or Headers<status> for each.
-func documented[R any]() []int {
+func documented[R any]() success {
 	var out []int
 
 	for f := range reflect.TypeFor[R]().Fields() {
@@ -833,22 +856,24 @@ func documented[R any]() []int {
 		}
 	}
 
-	return out
+	return success{statuses: out}
 }
 
 // judge is the one rule for an answer of success, for every call: the
 // answer is a status the document names for the operation (want), JSON
-// unless it is a 204, and what check, when not nil, says of it. "" is a
-// success the CLI reads; anything else is an answer it cannot read.
+// unless it is a 204, or YAML by its type when want says so, and what
+// check, when not nil, says of it. "" is a success the CLI reads; anything
+// else is an answer it cannot read.
 func judge(
-	want []int,
+	want success,
 	status int,
+	contentType string,
 	body []byte,
 	check func(status int, body []byte) string,
 ) string {
-	if !slices.Contains(want, status) {
-		names := make([]string, len(want))
-		for i, s := range want {
+	if !slices.Contains(want.statuses, status) {
+		names := make([]string, len(want.statuses))
+		for i, s := range want.statuses {
 			names[i] = statusText(s)
 		}
 
@@ -861,8 +886,17 @@ func judge(
 	}
 
 	// Headscale-Version is no proof that the answer is the API's: a page in
-	// front of the server can carry it. Every answer of v0 but a 204 is JSON.
-	if status != http.StatusNoContent && !json.Valid(body) {
+	// front of the server can carry it. Every answer of v0 but a 204 is JSON,
+	// but GET /config's, which is YAML; nearly any text reads as YAML, so
+	// its type says it.
+	switch {
+	case status == http.StatusNoContent:
+	case want.yaml:
+		kind, _, err := mime.ParseMediaType(contentType)
+		if err != nil || kind != "application/yaml" {
+			return "it is not YAML"
+		}
+	case !json.Valid(body):
 		return "it is not JSON"
 	}
 
@@ -1113,7 +1147,7 @@ func (a *API) refused(req *http.Request, why string) error {
 // answer is do, taking for success only the statuses want, and with
 // shape, when not nil, checking a success; see shapeOf.
 func (a *API) answer(
-	want []int,
+	want success,
 	do func(*clientv0.Client) (*http.Response, error),
 	shape func(status int, body []byte) string,
 ) ([]byte, error) {
@@ -1146,9 +1180,14 @@ func (a *API) answer(
 
 	// The request is at hand: a refusal of the answer of a write says that
 	// the change may have been made.
-	why := judge(want, resp.StatusCode, body, shape)
+	why := judge(want, resp.StatusCode, resp.Header.Get("Content-Type"), body, shape)
 	if why != "" {
 		return nil, a.refused(resp.Request, why)
+	}
+
+	// A text is printed as the server wrote it.
+	if want.yaml {
+		return body, nil
 	}
 
 	return bytes.TrimSpace(body), nil
@@ -1711,6 +1750,7 @@ func (v *versionCheck) RoundTrip(req *http.Request) (*http.Response, error) {
 		if why := judge(
 			documented[clientv0.GetVersionResponse](),
 			resp.StatusCode,
+			resp.Header.Get("Content-Type"),
 			body,
 			decoded(&info),
 		); why != "" {

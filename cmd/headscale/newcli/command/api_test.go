@@ -1426,14 +1426,15 @@ func at(v any, path []any, value any) any {
 type mapKey string
 
 // TestOneRule: every answer of the API passes judge, in answer: answer
-// is called only by callOf and send, send only by a walk, and judge only
-// by answer and the probe of a first write. A new call that goes round
-// the rule fails here.
+// is called only by callOf, send and pagesOf, and by Config, the one
+// operation that answers YAML, send only by a walk, and judge only by
+// answer and the probe of a first write. A new call that goes round the
+// rule fails here.
 func TestOneRule(t *testing.T) {
 	t.Parallel()
 
 	allowed := map[string][]string{
-		"answer": {"callOf", "send", "pagesOf"},
+		"answer": {"callOf", "send", "pagesOf", "Config"},
 		"send":   {"pagesOf", "walkOf"},
 		"judge":  {"answer", "RoundTrip"},
 	}
@@ -1494,8 +1495,18 @@ func TestOneRule(t *testing.T) {
 func TestDocumented(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, []int{200}, documented[clientv0.GetHealthResponse]())
-	require.Equal(t, []int{200, 201, 204}, documented[anySuccess]())
+	require.Equal(
+		t,
+		success{statuses: []int{200}},
+		documented[clientv0.GetHealthResponse](),
+	)
+	require.Equal(t, success{statuses: []int{200, 201, 204}}, documented[anySuccess]())
+	require.Equal(
+		t,
+		success{statuses: []int{200}},
+		documented[clientv0.GetConfigResponse](),
+		"YAML is said by Config, not by the document",
+	)
 }
 
 // TestDialEnds: the retries of a dial to a socket that is not there end
@@ -2126,6 +2137,78 @@ func TestNotTheAPI(t *testing.T) {
 					"http://",
 				)+" sent an answer this CLI cannot read: it is not JSON.\n"+
 					"The change may have been made: look before you run the command again.",
+			)
+		})
+	}
+}
+
+// TestConfigIsYAML: GET /config is the one answer of v0 that is not JSON.
+// It is taken only as its one success, a 200 whose type parses and is
+// YAML, and as it came; any other is refused, as an answer of another
+// operation that is not JSON is.
+func TestConfigIsYAML(t *testing.T) {
+	t.Parallel()
+
+	const yaml = "# the docs\nserver_url: https://hs.example.com\n\n"
+
+	const notYAML = "it is not YAML."
+
+	for _, tt := range []struct {
+		name, ctype, body string
+		status            int
+		want, why         string
+	}{
+		{name: "YAML", ctype: "application/yaml", body: yaml, status: 200, want: yaml},
+		{name: "YAML with a charset", ctype: "application/yaml; charset=utf-8", body: yaml, status: 200, want: yaml},
+		{name: "JSON", ctype: "application/json", body: `{"server_url": "x"}`, status: 200, why: notYAML},
+		{name: "a page of HTML", ctype: "text/html", body: "<html>hi</html>", status: 200, why: notYAML},
+		{name: "YAML with no type", body: yaml, status: 200, why: notYAML},
+		{name: "a 204 with no type", status: 204, why: "it is 204 No Content, not the 200 OK this operation answers."},
+		{name: "a 204 of YAML", ctype: "application/yaml", status: 204, why: "it is 204 No Content, not the 200 OK this operation answers."},
+		{name: "a 206 of YAML", ctype: "application/yaml", body: "serve", status: 206, why: "it is 206 Partial Content, not the 200 OK this operation answers."},
+		{name: "a 201 of YAML", ctype: "application/yaml", body: yaml, status: 201, why: "it is 201 Created, not the 200 OK this operation answers."},
+		{name: "YAML with a parameter that does not parse", ctype: "application/yaml; charset", body: yaml, status: 200, why: notYAML},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Headscale-Version", "dev")
+					w.Header().Set("Content-Type", tt.ctype)
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}),
+			)
+			t.Cleanup(s.Close)
+
+			a, err := connect(
+				&types.Config{
+					CLI: types.CLIConfig{
+						Address: s.URL,
+						APIKey:  "key",
+						Timeout: time.Minute,
+					},
+				},
+				Env{Stderr: io.Discard, Version: types.GetVersionInfo()},
+			)
+			require.NoError(t, err)
+
+			got, err := a.Config(t.Context(), true)
+			if tt.want != "" {
+				require.NoError(t, err)
+				require.Equal(t, Text(tt.want), got)
+
+				return
+			}
+
+			require.EqualError(
+				t,
+				err,
+				"the server at "+strings.TrimPrefix(
+					s.URL,
+					"http://",
+				)+" sent an answer this CLI cannot read: "+tt.why,
 			)
 		})
 	}
