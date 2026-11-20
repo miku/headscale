@@ -889,7 +889,8 @@ func (a *AuthProviderOIDC) RegisterConfirmGetHandler(
 		return
 	}
 
-	authReq, ok := a.h.state.GetAuthCacheEntry(authID)
+	// An answered request is spent too, though the cache still holds it.
+	authReq, ok := a.h.state.AuthRequest(authID)
 	if !ok {
 		httpUserError(writer, errRegistrationLinkSpent)
 
@@ -1063,7 +1064,18 @@ func (a *AuthProviderOIDC) RegisterConfirmHandler(
 			return
 		}
 
-		authReq.FinishAuth(types.AuthVerdict{})
+		// The page says what the machine was told: an answer that came
+		// first leaves this one spent.
+		err = a.h.state.AnswerAuthRequest(authID, true)
+		if err != nil {
+			if errors.Is(err, db.ErrNodeNotFoundRegistrationCache) {
+				err = errRegistrationLinkSpent
+			}
+
+			httpUserError(writer, err)
+
+			return
+		}
 
 		content = renderAuthSuccessTemplate(user)
 	} else {
