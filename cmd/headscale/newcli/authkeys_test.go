@@ -79,7 +79,6 @@ const authKeysPath = "/api/headscale/v0/auth-keys"
 
 var authKeys = listAt{authKeysPath, "authKeys"}
 
-//nolint:dupword // a table repeats no and yes
 const allKeysTable = `ID  PREFIX  OWNER   STATE    REUSABLE  EPHEMERAL  EXPIRY  CREATED
 3   zz91aa  alice   revoked  no        no         in 5d   2d ago
 5   kk20bb  bob     expired  yes       no         3d ago  33d ago
@@ -165,7 +164,6 @@ var authKeysListCases = []cliCase{
 		args:   "auth keys list --all --columns id,prefix",
 		stdout: "ID  PREFIX\n3   zz91aa\n5   kk20bb\n6   mm77cc\n7   ab12cd\n9   ef34gh\n",
 	},
-	//nolint:dupword // a table repeats no and yes
 	{
 		name:   "a column added to --all",
 		args:   "auth keys list --all --columns +description,-created --filter id>5",
@@ -198,7 +196,6 @@ var authKeysListCases = []cliCase{
 		terminal: true,
 		stdout:   "No auth keys.\n",
 	},
-	//nolint:dupword // a column is often named as its field
 	{
 		name: "the columns", args: "auth keys list --list-columns",
 		stdout: `COLUMN       FIELD        KIND   DEFAULT  DESCRIPTION

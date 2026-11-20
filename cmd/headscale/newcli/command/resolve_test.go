@@ -89,7 +89,6 @@ func TestResolve(t *testing.T) {
 		),
 		"sub-13",
 	)
-	//nolint:dupword // the provider and its identifier are two columns
 	require.EqualError(t, err, `"sub-13" matches 2 users. Use the ID to select one:
 
   ID  NAME    EMAIL  PROVIDER  PROVIDER ID

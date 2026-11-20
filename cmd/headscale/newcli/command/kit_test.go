@@ -1138,7 +1138,6 @@ var runCases = []runCase{
 	},
 
 	// v2: globals before the subcommand, the decided spellings.
-	//nolint:dupword // the value is a command word
 	{
 		"G12",
 		Must,

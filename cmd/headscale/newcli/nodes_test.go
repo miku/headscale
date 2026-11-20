@@ -1030,9 +1030,8 @@ func TestNodesUpdateClient(t *testing.T) {
 
 var routesCases = []cliCase{
 	{
-		name: "only nodes with routes, exit as a word",
-		args: "nodes routes list",
-		//nolint:dupword // exit in three columns
+		name:   "only nodes with routes, exit as a word",
+		args:   "nodes routes list",
 		stdout: "ID  NAME     ENABLED     ADVERTISED                  SERVING\n12  mynode   10.0.0.0/8  10.0.0.0/8, 192.168.0.0/24  10.0.0.0/8\n14  gateway  exit        exit                        exit\n",
 	},
 	{
@@ -1041,8 +1040,7 @@ var routesCases = []cliCase{
 		terminal: true,
 		width:    80,
 		env:      []string{"NO_COLOR=1"},
-		//nolint:dupword // exit in three columns
-		stdout: "ID  NAME     ENABLED     ADVERTISED      SERVING\n12  mynode   10.0.0.0/8  10.0.0.0/8      10.0.0.0/8\n                         192.168.0.0/24\n14  gateway  exit        exit            exit\n",
+		stdout:   "ID  NAME     ENABLED     ADVERTISED      SERVING\n12  mynode   10.0.0.0/8  10.0.0.0/8      10.0.0.0/8\n                         192.168.0.0/24\n14  gateway  exit        exit            exit\n",
 	},
 	{
 		name:   "one node",
@@ -1065,7 +1063,6 @@ var routesCases = []cliCase{
 		stderr: "Error: no node matches \"nope\".\n",
 		code:   1,
 	},
-	//nolint:dupword // exit in three columns
 	{
 		name:   "a filter on exit",
 		args:   "nodes routes ls --filter enabled-routes=exit",
