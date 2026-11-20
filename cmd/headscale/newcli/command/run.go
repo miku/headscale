@@ -93,16 +93,18 @@ func sentence(err error) string {
 		return c.Error()
 	}
 
+	// Before the version: a write whose answer the version check refused
+	// may have been made, and its sentence says so.
+	if w, ok := errors.AsType[*writeError](err); ok {
+		return w.Error()
+	}
+
 	if v, ok := errors.AsType[*versionError](err); ok {
 		return v.Error()
 	}
 
 	if s, ok := errors.AsType[*slowError](err); ok {
 		return s.Error()
-	}
-
-	if w, ok := errors.AsType[*writeError](err); ok {
-		return w.Error()
 	}
 
 	return err.Error()

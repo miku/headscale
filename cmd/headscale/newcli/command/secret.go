@@ -184,10 +184,9 @@ func printSecret[Out any](c Ctx, out Out, secret string, done func() string) err
 // credential that was made.
 func (c Ctx) lostAnswer(err error) error {
 	_, unread := errors.AsType[*unreadableError](err)
-	_, unanswered := errors.AsType[*writeError](err)
 	_, fault := errors.AsType[*faultAfterWriteError](err)
 
-	if !unread && !unanswered && !fault {
+	if !unread && !sentWrite(err) && !fault {
 		return err
 	}
 

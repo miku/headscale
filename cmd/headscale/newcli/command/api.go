@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"reflect"
 	"slices"
@@ -1016,6 +1017,13 @@ func (e *unreadableError) Error() string { return e.text }
 // callError keeps an error of the version check, which already says what
 // to do, and names the server for any other.
 func (a *API) callError(err error) error {
+	u, sent := errors.AsType[*unanswered](err)
+	// A write that was sent may have been made, whatever went wrong after,
+	// until its answer is read whole and taken.
+	if sent && u.write {
+		return &writeError{target: a.target, err: u.err}
+	}
+
 	if v, ok := errors.AsType[*versionError](err); ok {
 		return v
 	}
@@ -1027,12 +1035,16 @@ func (a *API) callError(err error) error {
 	deadline := errors.Is(err, context.DeadlineExceeded)
 
 	switch {
-	// A write that was sent may have been made, whatever went wrong after.
-	case a.check != nil && a.check.writing.Load():
-		return &writeError{target: a.target, err: err}
-	// A server that answered before is reached: it is slow, not gone.
-	case deadline && a.check != nil && a.check.checked.Load():
-		return &slowError{target: a.target, timeout: a.timeout}
+	// A server that answered before, or that has the request, is reached:
+	// it is slow, or it hung up, not gone.
+	case deadline && (sent || a.check != nil && a.check.checked.Load()):
+		return &slowError{
+			target:  a.target,
+			timeout: a.timeout,
+			dryRun:  sent && u.dryRun,
+		}
+	case sent:
+		return &slowError{target: a.target, cause: u.err, dryRun: u.dryRun}
 	// A request that ran out of time while the socket was not there says
 	// why the dial failed, not that the time was up.
 	case deadline && a.socket != nil:
@@ -1042,13 +1054,15 @@ func (a *API) callError(err error) error {
 	return &connectError{target: a.target, err: err}
 }
 
-// slowError is a server that answered before, and not this request in
-// time.
+// slowError is a server that was reached and did not answer a request
+// that changes nothing: not in time, or, with a cause, not whole.
 type slowError struct {
 	target  string
 	timeout time.Duration
-	// list is a page of a walk.
-	list bool
+	cause   error
+	// list is a page of a walk; dryRun the dry run of a write, which a
+	// person may take for the write.
+	list, dryRun bool
 }
 
 func (e *slowError) Error() string {
@@ -1057,8 +1071,19 @@ func (e *slowError) Error() string {
 		what = "send the next page of the list"
 	}
 
+	again := "Run the command again"
+	if e.dryRun {
+		again = "Nothing was changed: run the command again"
+	}
+
+	if e.cause != nil {
+		return "the server at " + e.target + " did not " + what + ": " + causeOf(
+			e.cause,
+		) + ".\n" + again + "."
+	}
+
 	return "the server at " + e.target + " did not " + what + " in " + e.timeout.String() + ".\n" +
-		"Run the command again, or wait longer with HEADSCALE_CLI_TIMEOUT or cli.timeout."
+		again + ", or wait longer with HEADSCALE_CLI_TIMEOUT or cli.timeout."
 }
 
 // writeError is a write that was sent and got no answer: the server may
@@ -1072,7 +1097,7 @@ type writeError struct {
 
 func (e *writeError) Error() string {
 	// An answer that came and was refused says what was wrong with it.
-	if e.answered {
+	if _, version := errors.AsType[*versionError](e.err); e.answered || version {
 		return e.err.Error() + "\nThe change may have been made: look before you run the command again."
 	}
 
@@ -1167,6 +1192,9 @@ func cause(err error) string {
 		return errno.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "no answer in time"
+	// The server, or something on the way, ended the connection.
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "the connection was closed"
 	case errors.As(err, &uerr):
 		return uerr.Err.Error()
 	}
@@ -1462,9 +1490,6 @@ type versionCheck struct {
 	// checked is set once an answer has passed the check; succeeded once
 	// a success has, which a write waits for.
 	checked, succeeded atomic.Bool
-	// writing is set while a write is out: sent, and its answer not yet
-	// come.
-	writing atomic.Bool
 	// warn is stderr, also with -o json, unlike Ctx.Note: the warning says
 	// whether what is read can be trusted, so a script must see it too.
 	warn   io.Writer
@@ -1520,29 +1545,53 @@ func (v *versionCheck) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	write := req.Method != http.MethodGet
-	if write {
-		v.writing.Store(true)
+	// A dry run asks what a write would do, and does nothing.
+	write := req.Method != http.MethodGet && req.URL.Query().Get("dryRun") != "true"
+
+	// A request may reach the server once a connection is in hand; before
+	// that, nothing was sent.
+	var sent atomic.Bool
+
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { sent.Store(true) },
 	}
 
-	resp, err := v.next.RoundTrip(req)
+	resp, err := v.next.RoundTrip(
+		req.WithContext(httptrace.WithClientTrace(req.Context(), trace)),
+	)
 	if err != nil {
+		if sent.Load() {
+			return nil, &unanswered{
+				err:    err,
+				write:  write,
+				dryRun: req.Method != http.MethodGet && !write,
+			}
+		}
+
 		return nil, err
 	}
 
-	if write {
-		v.writing.Store(false)
+	// A write was answered: a refusal of its answer leaves the change
+	// unknown.
+	refuse := func(err error) (*http.Response, error) {
+		resp.Body.Close()
+
+		if write {
+			return nil, &unanswered{err: err, write: true}
+		}
+
+		return nil, err
 	}
 
 	server := resp.Header.Get("Headscale-Version")
 	if server == "" {
-		resp.Body.Close()
-
-		return nil, &versionError{
-			tooOld: resp.StatusCode == http.StatusNotFound,
-			status: table.Visible(resp.Status, ""),
-			target: v.target,
-		}
+		return refuse(
+			&versionError{
+				tooOld: resp.StatusCode == http.StatusNotFound,
+				status: table.Visible(resp.Status, ""),
+				target: v.target,
+			},
+		)
 	}
 
 	own, ownCommit := v.own.Version, shortCommit(v.own.Commit)
@@ -1551,12 +1600,12 @@ func (v *versionCheck) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch {
 	case IsRelease(own) && IsRelease(server):
 		if semver.MajorMinor(canonical(own)) != semver.MajorMinor(canonical(server)) {
-			resp.Body.Close()
-
-			return nil, &versionError{
-				own:    named(own, ownCommit),
-				server: named(server, serverCommit),
-			}
+			return refuse(
+				&versionError{
+					own:    named(own, ownCommit),
+					server: named(server, serverCommit),
+				},
+			)
 		}
 	case ownCommit != "" && serverCommit != "" && ownCommit != serverCommit:
 		v.warned.Do(func() {
@@ -1575,6 +1624,13 @@ func (v *versionCheck) RoundTrip(req *http.Request) (*http.Response, error) {
 		v.succeeded.Store(true)
 	}
 
+	// The answer is not in until its body is read whole.
+	resp.Body = &answerBody{
+		ReadCloser: resp.Body,
+		write:      write,
+		dryRun:     req.Method != http.MethodGet && !write,
+	}
+
 	return resp, nil
 }
 
@@ -1584,6 +1640,41 @@ type probeError struct{ err error }
 
 func (e *probeError) Error() string { return e.err.Error() }
 func (e *probeError) Unwrap() error { return e.err }
+
+// unanswered is a request that was sent and whose answer did not come
+// whole: a write may have been made, a dry run and a read changed nothing.
+type unanswered struct {
+	err           error
+	write, dryRun bool
+}
+
+func (e *unanswered) Error() string { return e.err.Error() }
+func (e *unanswered) Unwrap() error { return e.err }
+
+// sentWrite reports whether err is a write that went out and whose answer
+// was not read, or was refused: it may have been made.
+func sentWrite(err error) bool {
+	_, ok := errors.AsType[*writeError](err)
+
+	return ok
+}
+
+// answerBody is the body of an answer: an error while it is read is an
+// answer that did not come whole.
+type answerBody struct {
+	io.ReadCloser
+
+	write, dryRun bool
+}
+
+func (b *answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = &unanswered{err: err, write: b.write, dryRun: b.dryRun}
+	}
+
+	return n, err
+}
 
 // versionError is a server that this CLI must not talk to.
 type versionError struct {

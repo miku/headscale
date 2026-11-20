@@ -109,6 +109,11 @@ func TestSecret(t *testing.T) {
 			stderr: "Error: the server at x did not answer the change: no answer in time.\nThe change may have been made: look before you run the command again.\n" + find, code: 1,
 		},
 		{
+			name: "an answer of another version, after the write", line: "keys create", err: &writeError{target: "x", err: &versionError{own: "0.30.0", server: "0.31.0"}},
+			stderr: "Error: this headscale is 0.30.0, the server is 0.31.0.\nThe CLI and the server must have the same major and minor version.\nIf you just upgraded, restart the server.\n" +
+				"The change may have been made: look before you run the command again.\n" + find, code: 1,
+		},
+		{
 			//nolint:err113 // a sentence of the test
 			name: "a server fault after the write", line: "keys create -o json", err: &faultAfterWriteError{errors.New("the server answered 502 Bad Gateway")},
 			stderr: "Error: the server answered 502 Bad Gateway\n" + find, code: 1,
