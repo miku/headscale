@@ -889,6 +889,7 @@ func TestBuilderLacksPrompt(t *testing.T) {
 		"Local",
 		"NeedsServer",
 		"ReadsConfig",
+		"NeedsChange",
 		"Columns",
 		"NoRows",
 		"Run",
