@@ -2753,6 +2753,16 @@ func (s *State) PolicyTags() []string {
 	return s.polMan.PolicyTags()
 }
 
+// PolicyTagsAndIndex is [State.PolicyTags] and [State.NodeIndex] of one
+// moment: no policy is installed between the two reads, and a tag a node
+// takes meanwhile is one the policy has.
+func (s *State) PolicyTagsAndIndex() ([]string, *SnapshotIndex) {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+
+	return s.polMan.PolicyTags(), s.nodeStore.Index()
+}
+
 // NodeSnapshot is the newest NodeStore snapshot, so that a page of nodes and
 // the fields computed for it show one moment.
 func (s *State) NodeSnapshot() *Snapshot {

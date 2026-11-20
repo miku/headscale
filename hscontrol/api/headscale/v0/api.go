@@ -59,6 +59,9 @@ type Backend struct {
 	// Change sends the change of a write to the connected nodes.
 	Change func(...change.Change)
 	Cfg    *types.Config
+	// Connected reports whether a node has a live map stream, which alone
+	// can carry a request to the node.
+	Connected func(types.NodeID) bool
 }
 
 // specVersion is info.version of the document in the tree, which no server
@@ -97,7 +100,7 @@ func NewAPI(router chi.Router, b Backend, version string) huma.API {
 }
 
 func newAPI(router chi.Router, b Backend, config huma.Config) huma.API {
-	router.Use(strictQuery)
+	router.Use(strictQuery, joinIfMatch)
 
 	api := humachi.New(router, config)
 
@@ -109,6 +112,8 @@ func newAPI(router chi.Router, b Backend, config huma.Config) huma.API {
 
 	registerServer(api, b)
 	registerUsers(api, b)
+	registerNodes(api, b)
+	registerTags(api, b)
 
 	return api
 }

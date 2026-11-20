@@ -24,9 +24,12 @@ func TestUpdateAvailable(t *testing.T) {
 	node := func(hi *tailcfg.Hostinfo) types.NodeView { return (&types.Node{Hostinfo: hi}).View() }
 	linux := node(&tailcfg.Hostinfo{OS: "linux", IPNVersion: "1.90.0-t0123abc-g4567def"})
 
-	require.False(t, s.UpdateAvailable(linux), "no list read yet")
+	before := s.UpdateAvailable()
+	require.False(t, before(linux), "no list read yet")
 
 	s.SetClientVersions(v)
+	require.False(t, before(linux), "a page is judged against the list read when it began")
+	require.True(t, s.UpdateAvailable()(linux))
 
 	for _, tt := range []struct {
 		name string
@@ -46,7 +49,7 @@ func TestUpdateAvailable(t *testing.T) {
 		{"no hostinfo", nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, s.UpdateAvailable(node(tt.hi)))
+			require.Equal(t, tt.want, s.UpdateAvailable()(node(tt.hi)))
 		})
 	}
 

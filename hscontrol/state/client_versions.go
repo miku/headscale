@@ -64,13 +64,18 @@ func (s *State) SetClientVersions(v ClientVersions) {
 	s.clientVersions.Store(&v)
 }
 
-// UpdateAvailable reports whether a newer stable Tailscale client exists
-// than the one nv runs. It is false when that is not known: no list was
+// UpdateAvailable reports, against the list read now, whether a newer stable
+// Tailscale client exists than the one a node runs, so that a page of nodes
+// is judged against one list. It is false when that is not known: no list was
 // read, the node reports no version, or the list has none for its platform,
 // as for iOS and Android.
-func (s *State) UpdateAvailable(nv types.NodeView) bool {
+func (s *State) UpdateAvailable() func(types.NodeView) bool {
 	latest := s.clientVersions.Load()
 
+	return func(nv types.NodeView) bool { return updateAvailable(latest, nv) }
+}
+
+func updateAvailable(latest *ClientVersions, nv types.NodeView) bool {
 	hi := nv.Hostinfo()
 	if latest == nil || !hi.Valid() {
 		return false
