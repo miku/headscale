@@ -85,6 +85,8 @@ func (e *Expiry[W]) UnmarshalText(b []byte) error {
 	d, t, ahead, err := table.ReadTime(s)
 
 	switch {
+	case errors.Is(err, table.ErrTooLong):
+		return err
 	case err != nil:
 		//nolint:err113 // the words are W's
 		return errors.New(
