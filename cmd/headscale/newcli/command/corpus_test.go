@@ -953,6 +953,7 @@ func TestTestTreesUseTheBuilder(t *testing.T) {
 		"Run",
 		"Done",
 		"Secret",
+		"Verbatim",
 	}
 	for _, typ := range []reflect.Type{reflect.TypeFor[Spec[NoInput, NoOutput]](), reflect.TypeFor[ListSpec[NoInput, item]]()} {
 		require.Subset(
