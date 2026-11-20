@@ -835,6 +835,7 @@ func TestSetNodeTags(t *testing.T) {
 			"a tag the token lacks, before the lookup",
 		)
 		decodeProblem(t, putPath(`{"tags": []}`, bearer), CodeTagsRequired)
+		decodeProblem(t, putPath(`{"tags": null}`, bearer), CodeInvalidField)
 		decodeProblem(t, putPath(`{"tags": ["tag:nope"]}`, auth), CodeTagsNotPermitted)
 		decodeProblem(t, putPath(`{"tags": ["tag:ci"]}`, bearer), CodeNotFound)
 	})
