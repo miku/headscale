@@ -24,16 +24,7 @@ var ErrCheckFailed = errors.New("check failed")
 // validation fails, and its Warnings hold what loading and validation warn
 // about.
 func CheckConfig(path string, environ []string) (*Loaded, error) {
-	l, err := Load(path, path != "", environ)
-
-	switch {
-	case err != nil && path != "":
-		return l, fmt.Errorf("loading config file %s: %w", path, err)
-	case err != nil:
-		return l, fmt.Errorf("loading config: %w", err)
-	}
-
-	return validated(l, nil)
+	return validated(LoadFile(path, environ))
 }
 
 // CheckConfigData is [CheckConfig] of a configuration that the caller read,
@@ -56,6 +47,21 @@ func validated(l *Loaded, err error) (*Loaded, error) {
 	l.Warnings = append(l.Warnings, Warnings(l.Config)...)
 
 	return l, err
+}
+
+// LoadFile is [Load] of the file at path, or of the one found in the places
+// serve searches when path is "", with an error that names the file.
+func LoadFile(path string, environ []string) (*Loaded, error) {
+	l, err := Load(path, path != "", environ)
+
+	switch {
+	case err != nil && path != "":
+		return l, fmt.Errorf("loading config file %s: %w", path, err)
+	case err != nil:
+		return l, fmt.Errorf("loading config: %w", err)
+	}
+
+	return l, nil
 }
 
 // Source names where l came from: its file, or the defaults and the

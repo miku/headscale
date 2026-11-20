@@ -34,6 +34,15 @@ const (
 // Run serves the mock OIDC server that the MOCKOIDC_* variables of environ
 // (os.Environ form) describe, until ctx ends.
 func Run(ctx context.Context, environ []string) error {
+	err := run(ctx, environ)
+	if err != nil {
+		return fmt.Errorf("running mock OIDC server: %w", err)
+	}
+
+	return nil
+}
+
+func run(ctx context.Context, environ []string) error {
 	getenv := func(name string) string {
 		for _, kv := range slices.Backward(environ) {
 			if v, ok := strings.CutPrefix(kv, name+"="); ok {

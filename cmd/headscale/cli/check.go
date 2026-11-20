@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/juanfont/headscale/hscontrol"
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/spf13/cobra"
@@ -134,10 +135,10 @@ func loadCheckedConfig(cmd *cobra.Command) (*types.Config, string, error) {
 	if l.Config != nil {
 		// As initConfig does; a config that failed to load keeps the
 		// console logger and the default level.
-		useLogConfig(l.Config, cmd.ErrOrStderr())
+		hscontrol.UseLogConfig(l.Config, cmd.ErrOrStderr())
 	}
 
-	logWarnings(l.Warnings)
+	hscontrol.LogWarnings(l.Warnings)
 
 	if err != nil {
 		return nil, l.Source(), err

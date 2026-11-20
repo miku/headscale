@@ -10,6 +10,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/tailscale/squibble"
 )
@@ -44,6 +45,24 @@ func RunServer(ctx context.Context, l *config.Loaded, stdout io.Writer) error {
 	}
 
 	return nil
+}
+
+// UseLogConfig applies cfg's log.level, and logs to w as JSON when cfg sets
+// log.format: json.
+func UseLogConfig(cfg *types.Config, w io.Writer) {
+	zerolog.SetGlobalLevel(cfg.Log.Level.Zerolog())
+
+	if cfg.Log.Format == types.JSONLogFormat {
+		log.Logger = log.Output(w)
+	}
+}
+
+// LogWarnings logs each of warnings, such as what loading a configuration
+// warns about.
+func LogWarnings(warnings []string) {
+	for _, w := range warnings {
+		log.Warn().Msg(w)
+	}
 }
 
 // logNoConfigFile says when the server runs without a file. The loader does
