@@ -1051,6 +1051,7 @@ func TestStatus(t *testing.T) {
 
 	deleteNode := func(a *API) error { return a.DeleteNode(t.Context(), "3") }
 	getNode := func(a *API) error { _, err := a.GetNode(t.Context(), "3"); return err }
+	debugNode := func(a *API) error { return a.CreateDebugNode(t.Context(), "hskey-authreq-x", "fake", nil) }
 
 	for _, tt := range []struct {
 		name   string
@@ -1079,6 +1080,8 @@ func TestStatus(t *testing.T) {
 		{name: "GET /nodes/3, an attribute null", call: getNode, status: 200, body: rowOf[clientv0.Node](`{"id": "3", "attributes": {"rack": null}}`), want: `its attributes["rack"] is null.`},
 		{name: "GET /nodes/3, an attribute of another kind", call: getNode, status: 200, body: rowOf[clientv0.Node](`{"id": "3", "attributes": {"rack": 5}}`), want: "json: cannot unmarshal number into Go struct field Node.attributes.rack of type string."},
 		{name: "GET /nodes/3, an attribute", call: getNode, status: 200, body: rowOf[clientv0.Node](`{"id": "3", "attributes": {"rack": "top"}}`)},
+		{name: "POST /debug/nodes, 201 with no auth request", call: debugNode, status: 201, body: `{}`, want: "it has no destination." + written},
+		{name: "POST /debug/nodes, an empty 204", call: debugNode, status: 204, want: "it is 204 No Content, not the 201 Created this operation answers." + written},
 		{name: "DELETE /nodes/3, 200", call: deleteNode, status: 200, body: `{"id": "3"}`, want: "it is 200 OK, not the 204 No Content this operation answers." + written},
 		{name: "DELETE /nodes/3, 201", call: deleteNode, status: 201, body: `{"id": "3"}`, want: "it is 201 Created, not the 204 No Content this operation answers." + written},
 		{name: "DELETE /nodes/3, 202", call: deleteNode, status: 202, body: `{"id": "3"}`, want: "it is 202 Accepted, not the 204 No Content this operation answers." + written},
