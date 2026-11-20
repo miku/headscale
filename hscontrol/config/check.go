@@ -8,6 +8,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/juanfont/headscale/hscontrol/derp"
+	"github.com/juanfont/headscale/hscontrol/dns"
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 )
 
@@ -30,6 +33,25 @@ func CheckConfig(path string, environ []string) (*Loaded, error) {
 		return l, fmt.Errorf("loading config: %w", err)
 	}
 
+	return validated(l, nil)
+}
+
+// CheckConfigData is [CheckConfig] of a configuration that the caller read,
+// such as stdin, as [LoadData] reads it.
+func CheckConfigData(name, ext string, data []byte, environ []string) (*Loaded, error) {
+	l, err := LoadData(name, ext, data, environ)
+	if err != nil {
+		return l, fmt.Errorf("loading config file %s: %w", name, err)
+	}
+
+	return validated(l, nil)
+}
+
+func validated(l *Loaded, err error) (*Loaded, error) {
+	if err != nil {
+		return l, err
+	}
+
 	err = Validate(l.Config)
 	l.Warnings = append(l.Warnings, Warnings(l.Config)...)
 
@@ -40,6 +62,66 @@ func CheckConfig(path string, environ []string) (*Loaded, error) {
 // environment.
 func (l *Loaded) Source() string {
 	return cmp.Or(l.File, "(defaults and environment)")
+}
+
+// CheckPolicy checks the policy file at path as "headscale check policy"
+// does, its tests and sshTests included, and counts the tests that passed.
+func CheckPolicy(path string) (int, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, fmt.Errorf("reading policy file: %w", err)
+	}
+
+	return CheckPolicyData(b)
+}
+
+// CheckPolicyText is [CheckPolicyData] that first refuses, as API v0 and a
+// reload do, a text with a NUL byte, of only white space, or whose value is
+// not an object. The old CLI, as the older APIs, takes such a text.
+func CheckPolicyText(b []byte) (int, error) {
+	err := policyv2.CheckPolicyText(b)
+	if err != nil {
+		return 0, err
+	}
+
+	return CheckPolicyData(b)
+}
+
+// CheckPolicyData is [CheckPolicy] of a policy that the caller read.
+func CheckPolicyData(b []byte) (int, error) {
+	err := policyv2.CheckPolicy(b)
+	if err != nil {
+		return 0, err
+	}
+
+	// It parsed, or CheckPolicy would have failed.
+	pol, _ := policyv2.ParsePolicy(b)
+	if pol == nil {
+		return 0, nil
+	}
+
+	return len(pol.Tests) + len(pol.SSHTests), nil
+}
+
+// CheckDERPMapData is [CheckDERPMapFile] of a DERP map that the caller
+// read: name names it in messages, ext names its format.
+func CheckDERPMapData(name, ext string, b []byte) error {
+	_, err := derp.ParseDERPMap(name, ext, b)
+
+	return err
+}
+
+// CheckExtraRecordsData is [CheckExtraRecordsFile] of records that the
+// caller read: name names them in messages, ext names their format.
+func CheckExtraRecordsData(name, ext string, b []byte) error {
+	// An empty file is no records, as the server reads one.
+	if len(b) == 0 {
+		return nil
+	}
+
+	_, err := dns.ParseExtraRecords(name, ext, b)
+
+	return err
 }
 
 // CheckAll writes the report of "headscale check all" to w: the

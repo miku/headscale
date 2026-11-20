@@ -548,3 +548,22 @@ func TestCheckConfigWarnings(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckFileNamedDash: the old commands read no stdin; "-" is a file of
+// that name, as it always was.
+func TestCheckFileNamedDash(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	env := []string{"HOME=" + t.TempDir()}
+
+	stdout, _, err := runHeadscale(t, env, "check", "all", "-f", "-")
+	require.Error(t, err)
+	require.True(t, strings.HasPrefix(stdout, "FAIL  config  -\n"), stdout)
+
+	writeFile(t, ".", "-", `{"Regions": {"900": {"RegionID": 900, "RegionCode": "t", "Nodes": [{"Name": "a", "RegionID": 900, "HostName": "d.example.com"}]}}}`)
+
+	stdout, stderr, err := runHeadscale(t, env, "check", "derp-map", "-f", "-")
+	require.Error(t, err)
+	require.Empty(t, stdout)
+	require.Contains(t, stderr, "unknown file format, want .json, .hujson, .yaml or .yml")
+}

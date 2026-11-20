@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/juanfont/headscale/hscontrol/config"
-	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/spf13/cobra"
 )
@@ -47,12 +46,7 @@ var checkPolicyCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		policyPath, _ := cmd.Flags().GetString("file")
 
-		policyBytes, err := os.ReadFile(policyPath)
-		if err != nil {
-			return fmt.Errorf("reading policy file: %w", err)
-		}
-
-		err = policyv2.CheckPolicy(policyBytes)
+		_, err := config.CheckPolicy(policyPath)
 		if err != nil {
 			return err
 		}
