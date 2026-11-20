@@ -16,6 +16,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/oauth2-proxy/mockoidc"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
@@ -34,6 +35,12 @@ const (
 // Run serves the mock OIDC server that the MOCKOIDC_* variables of environ
 // (os.Environ form) describe, until ctx ends.
 func Run(ctx context.Context, environ []string) error {
+	// A server logs what it serves; the new CLI starts every command with
+	// the log off, which only it does.
+	if zerolog.GlobalLevel() == zerolog.Disabled {
+		zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	}
+
 	err := run(ctx, environ)
 	if err != nil {
 		return fmt.Errorf("running mock OIDC server: %w", err)
