@@ -428,7 +428,7 @@ func printOne[Out any](
 	blocks table.Blocks[Out],
 	done func() string,
 ) error {
-	if reflect.TypeFor[Out]() == reflect.TypeFor[NoOutput]() {
+	if isNoOutput[Out]() {
 		if c.json {
 			return nil
 		}

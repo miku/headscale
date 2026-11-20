@@ -59,6 +59,8 @@ type leaf struct {
 	changed bool
 	// secret is a command that prints a secret once: Spec.Secret.
 	secret bool
+	// noJSON is a test tool with no --output: Spec.NoJSON.
+	noJSON bool
 	// end is the delete of a credential, made by NewEnd.
 	end bool
 	// hint follows a wrong argument count or an empty list argument;
@@ -138,6 +140,12 @@ var (
 	errNoSay = errors.New(
 		"is cut to the width of the terminal, and Long does not say so",
 	)
+	errSaid = errors.New(
+		"a result Said needs Done, which prints it, and no Columns",
+	)
+	errNoJSON = errors.New(
+		"NoJSON is a test tool that prints one sentence: it needs Done and no Columns",
+	)
 )
 
 // specError is a spec that is wrong, named by its path.
@@ -207,7 +215,7 @@ func cloneColumns[R any](cols table.Columns[R]) table.Columns[R] {
 
 // New makes the command of a spec.
 func New[In, Out any](s Spec[In, Out]) Node {
-	noOut := reflect.TypeFor[Out]() == reflect.TypeFor[NoOutput]()
+	noOut := isNoOutput[Out]()
 
 	s.Columns, s.Blocks = cloneColumns(s.Columns), slices.Clone(s.Blocks)
 	l := common(
@@ -221,7 +229,7 @@ func New[In, Out any](s Spec[In, Out]) Node {
 		s.NeedsServer,
 		s.ReadsConfig,
 	)
-	l.output = !noOut || !s.Local || s.NeedsServer != nil
+	l.output = (!noOut || !s.Local || s.NeedsServer != nil) && !s.NoJSON
 	l.own = !noOut && s.Local && s.NeedsServer == nil
 	rule, whole, ruleErr := inputRule[In]()
 	l.valid = rule
@@ -231,6 +239,7 @@ func New[In, Out any](s Spec[In, Out]) Node {
 	l.force = s.Confirm != nil
 	l.changed = s.Changed != ""
 	l.secret = s.Secret != nil
+	l.noJSON = s.NoJSON
 	l.hint = s.Hint
 	l.emptyList = s.EmptyList
 	l.target, _ = targetType(reflect.TypeFor[In]())
@@ -333,14 +342,33 @@ func checkTarget(n *leaf, ents map[reflect.Type]entity) error {
 	return nil
 }
 
+// isNoOutput reports whether Out prints no object: NoOutput, or Said, whose
+// text only Done prints.
+func isNoOutput[Out any]() bool {
+	t := reflect.TypeFor[Out]()
+
+	return t == reflect.TypeFor[NoOutput]() || t == reflect.TypeFor[Said]()
+}
+
 // checkSpec reports what is wrong with a spec, for the tree to name.
 func checkSpec[In, Out any](s Spec[In, Out]) error {
-	noOut := reflect.TypeFor[Out]() == reflect.TypeFor[NoOutput]()
+	noOut := isNoOutput[Out]()
 
 	var errs []error
 
 	if s.Run == nil {
 		errs = append(errs, errNoRun)
+	}
+
+	// What it said is printed by Done or not at all; a test tool prints its
+	// one sentence.
+	if reflect.TypeFor[Out]() == reflect.TypeFor[Said]() &&
+		(s.Done == nil || s.Columns != nil) {
+		errs = append(errs, errSaid)
+	}
+
+	if s.NoJSON && (s.Done == nil || s.Columns != nil) {
+		errs = append(errs, errNoJSON)
 	}
 
 	switch {
@@ -848,6 +876,9 @@ type Command struct {
 	// Secret prints a secret once: it makes a credential, whose group the
 	// tests of every kind of credential run on.
 	Secret bool
+	// NoJSON is a test tool that takes no --output: a test lists each, with
+	// why.
+	NoJSON bool
 	// Whole are the arguments and flags that take a secret typed whole, such
 	// as <auth-id>: the tests that it leaves in one request and comes back
 	// in nothing run on each.
@@ -869,6 +900,7 @@ func (t *Tree) Commands() []Command {
 					Example: l.example,
 					Aliases: l.aliases,
 					Secret:  l.secret,
+					NoJSON:  l.noJSON,
 					Whole:   wholeArgs(c),
 				},
 			)
