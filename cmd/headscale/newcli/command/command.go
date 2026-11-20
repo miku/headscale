@@ -166,6 +166,9 @@ type Env struct {
 	PageSize int
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// Transport, when set, carries the requests to cli.address, so a test
+	// can run the client on the fake clock of testing/synctest.
+	Transport http.RoundTripper
 	// Answered, when set, is told every answer of the server as it came, so
 	// a test compares -o json with what the server sent in that run.
 	Answered func(req *http.Request, body []byte)

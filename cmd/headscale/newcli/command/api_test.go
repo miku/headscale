@@ -23,11 +23,13 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/net/memnet"
 )
 
 // versioned is h, but a success that h gives GET /version is the 200 and
@@ -867,6 +869,7 @@ func TestShape(t *testing.T) {
 
 	for _, tt := range []struct {
 		name   string
+		method string
 		none   bool
 		dryRun bool
 		status int
@@ -884,7 +887,13 @@ func TestShape(t *testing.T) {
 		{name: "a problem in a 200", status: 200, body: `{"status": 403, "title": "Access denied"}`, want: "it has no id."},
 		{name: "a 204 for no output", none: true, status: 204},
 		{name: "a body for no output", none: true, status: 201, body: `{"id": "1"}`, want: "it has a body, and this operation answers with none."},
+		{name: "a write answered null", method: http.MethodPost, status: 201, body: "null", want: "it is not an object.\nThe change may have been made"},
+		// What the type refuses is refused while the request is at hand, so
+		// a write keeps the lines of a change that may have been made.
+		{name: "a write answered with a member of another type", method: http.MethodPost, status: 201, body: `{"id": 3}`, want: "\nThe change may have been made"},
+		{name: "a write answered with a required member null", method: http.MethodPost, status: 201, body: `{"id": null}`, want: "its id is null.\nThe change may have been made"},
 		{name: "a member that may be left out, null", status: 200, body: `{"id": "1", "note": null}`},
+		{name: "a dry run answered with a member of another type", method: http.MethodPost, dryRun: true, status: 200, body: `{"id": 3}`, notWant: "The change may have been made"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -912,12 +921,17 @@ func TestShape(t *testing.T) {
 			require.NoError(t, err)
 
 			send := func(*clientv0.Client) (*http.Response, error) {
-				req, err := http.NewRequestWithContext(
-					t.Context(),
-					http.MethodGet,
-					s.URL+"/x",
-					nil,
-				)
+				method := tt.method
+				if method == "" {
+					method = http.MethodGet
+				}
+
+				url := s.URL + "/x"
+				if tt.dryRun {
+					url += "?dryRun=true"
+				}
+
+				req, err := http.NewRequestWithContext(t.Context(), method, url, nil)
 				if err != nil {
 					return nil, err
 				}
@@ -961,7 +975,7 @@ func TestStatus(t *testing.T) {
 
 	const (
 		healthy = `{"healthy": true, "databaseConnectivity": true, "warnings": []}`
-		written = ""
+		written = "\nThe change may have been made: look before you run the command again."
 	)
 
 	health := func(a *API) error { _, err := a.Health(t.Context()); return err }
@@ -1701,4 +1715,208 @@ func TestWalkEnds(t *testing.T) {
 		require.EqualError(t, err, want, next)
 		require.LessOrEqual(t, asked.Load(), int32(2), next)
 	}
+}
+
+// TestTimeout: cli.timeout bounds each request, not the command, and a
+// request that runs out of it says what the CLI knows: a write may have
+// been made, a slow page is no stopped server. The client and the server
+// run in a synctest bubble over an in-memory network, so time passes only
+// when both wait: every margin below is exact on a machine of any speed.
+func TestTimeout(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 300 * time.Millisecond
+
+		// Each page takes half the timeout, so four of them take two.
+		ln := memnet.Listen("hs.test:80")
+		//nolint:gosec // an in-memory server, on a fake clock
+		s := &http.Server{
+			Handler: versioned(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Headscale-Version", "dev")
+
+				token := r.URL.Query().Get("pageToken")
+
+				// The server is slow on purpose; a request the CLI gave up on ends
+				// the wait.
+				wait := func(d time.Duration) {
+					select {
+					case <-time.After(d):
+					case <-r.Context().Done():
+					}
+				}
+
+				switch {
+				case r.URL.Path == "/api/headscale/v0/version":
+					wait(2 * timeout / 3)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/headscale/v0/users":
+					wait(2 * timeout / 3)
+
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).
+						Encode(clientv0.User{Id: "3", Name: "alice", Nodes: []clientv0.NodeReference{}})
+				case r.Method == http.MethodPatch:
+					wait(2 * timeout)
+				case r.URL.Path == "/api/headscale/v0/users" && token == "slow":
+					wait(2 * timeout)
+				case r.URL.Path == "/api/headscale/v0/users":
+					wait(timeout / 2)
+
+					next := map[string]string{"": "p2", "p2": "p3", "p3": "p4"}[token]
+					if r.URL.Query().Get("pageSize") == "1" && token == "p2" {
+						next = "slow"
+					}
+
+					if next == "" {
+						//nolint:gosec // a test server echoes its own tokens
+						_, _ = w.Write(
+							[]byte(
+								`{"users": [` + rowOf[clientv0.User](
+									`{"id": "`+token+`"}`,
+								) + `]}`,
+							),
+						)
+
+						return
+					}
+
+					//nolint:gosec // a test server echoes its own tokens
+					_, _ = w.Write(
+						[]byte(
+							`{"users": [` + rowOf[clientv0.User](
+								`{"id": "`+token+`"}`,
+							) + `], "nextPageToken": "` + next + `"}`,
+						),
+					)
+				}
+			}),
+		}
+
+		go func() { _ = s.Serve(ln) }()
+
+		// Every goroutine of the bubble must end before it does.
+		defer s.Close()
+
+		api := func(t *testing.T, size int) *API {
+			t.Helper()
+
+			a, err := connect(
+				&types.Config{
+					CLI: types.CLIConfig{
+						Address: "http://hs.test",
+						APIKey:  "key",
+						Timeout: timeout,
+					},
+				},
+				Env{
+					Stderr:    io.Discard,
+					Version:   types.GetVersionInfo(),
+					PageSize:  size,
+					Transport: &http.Transport{DialContext: ln.Dial},
+				},
+			)
+			require.NoError(t, err)
+
+			return a
+		}
+
+		start := time.Now()
+		rows, err := api(t, 2).ListUsers(t.Context())
+		require.NoError(t, err)
+		require.Len(t, rows, 4)
+		require.Equal(
+			t,
+			2*timeout,
+			time.Since(start),
+			"the walk took longer than one timeout and was not cut",
+		)
+
+		start = time.Now()
+		_, err = api(t, 1).ListUsers(t.Context())
+		require.EqualError(
+			t,
+			err,
+			"the server at hs.test did not send the next page of the list in 300ms.\n"+
+				"Run the command again, or wait longer with HEADSCALE_CLI_TIMEOUT or cli.timeout.",
+		)
+		require.Equal(
+			t,
+			2*timeout,
+			time.Since(start),
+			"two pages, then the slow one cut at its own timeout",
+		)
+
+		start = time.Now()
+		_, err = api(t, 2).UpdateUser(t.Context(), "3", clientv0.UpdateUserBody{})
+		require.EqualError(
+			t,
+			err,
+			"the server at hs.test did not answer the change: no answer in time.\n"+
+				"The change may have been made: look before you run the command again.",
+		)
+		require.Equal(
+			t,
+			2*timeout/3+timeout,
+			time.Since(start),
+			"the probe, then the change cut at its own timeout",
+		)
+
+		start = time.Now()
+		user, err := api(
+			t,
+			2,
+		).CreateUser(t.Context(), clientv0.CreateUserBody{Name: "alice"})
+		require.NoError(t, err, "the probe and the write each get their own timeout")
+		require.Equal(t, "3", user.Id)
+		require.Equal(
+			t,
+			4*timeout/3,
+			time.Since(start),
+			"the probe and the write each took two thirds of the timeout",
+		)
+
+		// The same holds for a command, which run connects: a walk and then
+		// a write take longer than one timeout together and are not cut.
+		tree, err := Build("prog", "A program", New(Spec[NoInput, NoOutput]{
+			Name: "sync", Short: "Sync", Long: "Sync.", Example: []string{"prog sync"},
+			Run: func(c Ctx, _ NoInput) (NoOutput, error) {
+				_, err := c.API.ListUsers(c)
+				if err != nil {
+					return NoOutput{}, err
+				}
+
+				_, err = c.API.CreateUser(c, clientv0.CreateUserBody{Name: "alice"})
+
+				return NoOutput{}, err
+			},
+		}))
+		require.NoError(t, err)
+
+		file := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+
+		var stderr bytes.Buffer
+
+		start = time.Now()
+		code := Run(tree, []string{"sync"}, Env{
+			Stdout:    io.Discard,
+			Stderr:    &stderr,
+			PageSize:  2,
+			Transport: &http.Transport{DialContext: ln.Dial},
+			Environ: []string{
+				"HEADSCALE_CONFIG=" + file,
+				"HEADSCALE_CLI_ADDRESS=http://hs.test",
+				"HEADSCALE_CLI_API_KEY=key",
+				"HEADSCALE_CLI_TIMEOUT=300ms",
+			},
+		})
+		require.Empty(t, stderr.String())
+		require.Zero(t, code)
+		require.Equal(
+			t,
+			2*timeout+2*timeout/3,
+			time.Since(start),
+			"four pages and the write, which the walk's answers spared the probe",
+		)
+	})
 }
