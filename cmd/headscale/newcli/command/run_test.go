@@ -620,7 +620,7 @@ func TestSentence(t *testing.T) {
 	}
 	require.Equal(
 		t,
-		"the server did not accept the API key.",
+		"the server did not accept the credential of this CLI: it is unknown, expired or revoked.\nIt is set by cli.api_key in the config file, or HEADSCALE_CLI_API_KEY.",
 		sentence(fmt.Errorf("getting user: %w", p)),
 	)
 	require.Equal(
