@@ -340,6 +340,11 @@ func (h *Headscale) waitForFollowup(
 
 	fu, err := url.Parse(followup)
 	if err != nil {
+		// The parse error quotes the URL, and the URL holds the auth ID.
+		if uerr, ok := errors.AsType[*url.Error](err); ok {
+			err = uerr.Err
+		}
+
 		return nil, NewHTTPError(http.StatusUnauthorized, "invalid followup URL", err)
 	}
 
@@ -417,7 +422,7 @@ func (h *Headscale) reqToNewRegisterResponse(
 
 	authRegReq := types.NewRegisterAuthRequest(regData)
 
-	log.Info().Msgf("new followup node registration using auth id: %s", newAuthID)
+	log.Info().Msgf("new followup node registration using auth id: %s", newAuthID.Hidden())
 
 	err = h.state.SetAuthCacheEntry(newAuthID, authRegReq)
 	if err != nil {
@@ -576,7 +581,7 @@ func (h *Headscale) handleRegisterInteractive(
 		return nil, authAdmissionError(err)
 	}
 
-	log.Info().Msgf("starting node registration using auth id: %s", authID)
+	log.Info().Msgf("starting node registration using auth id: %s", authID.Hidden())
 
 	return &tailcfg.RegisterResponse{
 		AuthURL: h.authProvider.RegisterURL(authID),
