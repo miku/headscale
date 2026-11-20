@@ -309,6 +309,50 @@ func (a *API) ListTags(ctx context.Context, node string) ([]clientv0.Tag, error)
 	)
 }
 
+// ListAuthKeys is every page of GET /auth-keys, revoked keys included.
+func (a *API) ListAuthKeys(ctx context.Context) ([]clientv0.AuthKey, error) {
+	return walkOf[clientv0.AuthKey, clientv0.ListAuthKeysResponse](
+		a,
+		"authKeys",
+		func(c *clientv0.Client, p page) (*http.Response, error) {
+			return c.ListAuthKeys(
+				ctx,
+				&clientv0.ListAuthKeysParams{PageSize: &p.size, PageToken: p.token},
+			)
+		},
+	)
+}
+
+// GetAuthKey is GET /auth-keys/{id}.
+func (a *API) GetAuthKey(ctx context.Context, id string) (clientv0.AuthKey, error) {
+	return callOf[clientv0.AuthKey, clientv0.GetAuthKeyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.GetAuthKey(ctx, id) },
+	)
+}
+
+// CreateAuthKey is POST /auth-keys. Its answer is the one that holds the
+// secret.
+func (a *API) CreateAuthKey(
+	ctx context.Context,
+	body clientv0.CreateAuthKeyBody,
+) (clientv0.CreatedAuthKey, error) {
+	return callOf[clientv0.CreatedAuthKey, clientv0.CreateAuthKeyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.CreateAuthKey(ctx, body) },
+	)
+}
+
+// DeleteAuthKey is DELETE /auth-keys/{id}: it revokes the key.
+func (a *API) DeleteAuthKey(ctx context.Context, id string) error {
+	_, err := callOf[NoOutput, clientv0.DeleteAuthKeyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.DeleteAuthKey(ctx, id) },
+	)
+
+	return err
+}
+
 // callOf makes one request and reads its answer: a 2xx body as T, kept for
 // -o json; a 204 with no body for NoOutput; any other status as a
 // problem. R is the generated client's answer of the operation, which
