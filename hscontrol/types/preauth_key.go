@@ -68,6 +68,10 @@ type PreAuthKey struct {
 	// CreatedByToken is set when an OAuth access token made the key.
 	CreatedByToken bool
 
+	// CreatedByUserID is the user who owns the credential that made the key;
+	// see [Credential.CreatedByUserID].
+	CreatedByUserID *uint
+
 	CreatedAt  *time.Time
 	Expiration *time.Time
 
@@ -87,6 +91,9 @@ type PreAuthKeyNew struct {
 	Expiration *time.Time
 	CreatedAt  *time.Time
 	User       *User // Can be nil for system-created tagged keys
+	// CreatedBy is the user the key records as its maker, as the write read
+	// it; nil when it records none.
+	CreatedBy *User
 }
 
 // Validate checks if a pre auth key can be used.
