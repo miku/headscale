@@ -424,7 +424,7 @@ func (b Backend) authKeysWith(
 			k,
 			refs.Contains(k.ID()),
 			now,
-			b.Cfg.PreAuthKeys.RevokedRetention,
+			b.Cfg.Credentials.RevokedRetention,
 		)
 
 		if id, ok := keyCreator(&ks[i]); ok {
