@@ -239,7 +239,7 @@ func authenticate(ctx context.Context, b Backend, header string) (*caller, *Prob
 	}
 
 	if strings.HasPrefix(token, types.AccessTokenPrefix) {
-		at, err := b.State.AuthenticateAccessToken(token)
+		at, err := b.State.AuthenticateAccessTokenContext(ctx, token)
 		if err != nil {
 			return nil, credentialProblem(ctx, err)
 		}
@@ -264,7 +264,7 @@ func authenticate(ctx context.Context, b Backend, header string) (*caller, *Prob
 		}, nil
 	}
 
-	key, err := b.State.AuthenticateAPIKey(token)
+	key, err := b.State.AuthenticateAPIKeyContext(ctx, token)
 	if err != nil {
 		return nil, credentialProblem(ctx, err)
 	}
@@ -291,6 +291,10 @@ func credentialProblem(ctx context.Context, err error) *Problem {
 	reqID := middleware.GetReqID(ctx)
 
 	switch {
+	case ctx.Err() != nil:
+		// The caller left and the check stopped: answered as a handler's read
+		// that stopped is, and not logged as a failing store.
+		return newProblem(CodeInternal, "")
 	case errors.Is(err, db.ErrCredentialStore):
 		log.Error().
 			Err(err).
