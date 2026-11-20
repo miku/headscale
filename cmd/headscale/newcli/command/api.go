@@ -951,12 +951,9 @@ func (s *shape) check(v any, path string) string {
 // refused is an answer of success that the CLI does not take, for why.
 // The answer of a write came, so the change may have been made.
 func (a *API) refused(req *http.Request, why string) error {
-	//nolint:err113,staticcheck // a sentence of the CLI
-	err := fmt.Errorf(
-		"the server at %s sent an answer this CLI cannot read: %s.",
-		a.target,
-		why,
-	)
+	err := &unreadableError{
+		text: "the server at " + a.target + " sent an answer this CLI cannot read: " + why + ".",
+	}
 	if req.Method != http.MethodGet && req.URL.Query().Get("dryRun") != "true" {
 		return &writeError{target: a.target, err: err, answered: true}
 	}
