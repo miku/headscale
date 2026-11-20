@@ -567,6 +567,7 @@ func TestUntested(t *testing.T) {
 					Local:   true,
 					Aliases: []string{"rm"},
 					Example: []string{"headscale items delete"},
+					Confirm: func(command.Ctx, command.NoInput) (command.Prompt, error) { return command.Prompt{}, nil },
 					Run:     func(command.Ctx, command.NoInput) (command.NoOutput, error) { return command.NoOutput{}, nil },
 				}),
 			}},

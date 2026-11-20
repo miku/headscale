@@ -108,8 +108,7 @@ func (works) Words() []string      { return []string{"works"} }
 // The kit's tree: the hard cases of the CLI proposal, twelve commands.
 type (
 	nodesDeleteIn struct {
-		Node  string `arg:"node"`
-		Force bool   `flag:"force" help:"Do not ask"`
+		Node string `arg:"node"`
 	}
 	nodesSetIn struct {
 		Node   string      `arg:"node"`
@@ -123,7 +122,6 @@ type (
 	usersDeleteIn struct {
 		User      string `arg:"user"`
 		WithNodes bool   `flag:"with-nodes" help:"Delete the nodes of the user too"`
-		Force     bool   `flag:"force"      help:"Do not ask"`
 	}
 	authKeysCreateIn struct {
 		Owner       string           `arg:"owner"`
@@ -139,7 +137,6 @@ type (
 	policySetIn struct {
 		File   Path `arg:"file"`
 		DryRun bool `flag:"dry-run" help:"Check the policy, do not set it"`
-		Force  bool `flag:"force"   help:"Do not ask"`
 	}
 	checkConfigIn struct {
 		File Opt[Path] `arg:"file"`
@@ -204,6 +201,20 @@ func cmd[In any](name, short string, server, config bool, aliases ...string) Nod
 	})
 }
 
+// asking is a server command of a test tree that can ask, so it takes the
+// builder's --force; like cmd it is never run.
+func asking[In any](name, short string, aliases ...string) Node {
+	return New(Spec[In, NoOutput]{
+		Name:    name,
+		Short:   short,
+		Long:    short + ".",
+		Example: []string{name},
+		Aliases: aliases,
+		Confirm: func(Ctx, In) (Prompt, error) { return Prompt{}, nil },
+		Run:     func(Ctx, In) (NoOutput, error) { return NoOutput{}, errNotRun },
+	})
+}
+
 // list is a list of a test tree, with the builder's list flags; like cmd
 // it is never run.
 func list[In, R any](
@@ -245,7 +256,7 @@ var testTrees = map[string][]Node{
 		),
 		group("nodes", "Manage nodes",
 			list[NoInput]("list", "List the nodes", nodeColumns, "ls"),
-			cmd[nodesDeleteIn]("delete", "Delete a node", true, true, "rm"),
+			asking[nodesDeleteIn]("delete", "Delete a node", "rm"),
 			cmd[nodesSetIn]("set", "Change the name or expiry of a node", true, true),
 			group(
 				"routes",
@@ -262,7 +273,7 @@ var testTrees = map[string][]Node{
 		group(
 			"users",
 			"Manage users",
-			cmd[usersDeleteIn]("delete", "Delete a user", true, true, "rm"),
+			asking[usersDeleteIn]("delete", "Delete a user", "rm"),
 		),
 		group(
 			"auth",
@@ -285,7 +296,7 @@ var testTrees = map[string][]Node{
 		group(
 			"policy",
 			"Manage the policy",
-			cmd[policySetIn]("set", "Replace the policy", true, true),
+			asking[policySetIn]("set", "Replace the policy"),
 		),
 	},
 	"pf": {
@@ -810,11 +821,11 @@ func TestCorpus(t *testing.T) { //nolint:tparallel // the cases are counted in o
 	}
 }
 
-// The lists of the test trees are the builder's, with its list flags; the
-// trees still declare --force as a plain field, because the builder has no
-// prompt yet. The day a spec gets one, this fails, so that the trees take
-// the builder's --force.
-func TestBuilderLacksPrompt(t *testing.T) {
+// The lists of the test trees are the builder's, with its list flags, and
+// a command that asks takes the builder's --force: no input struct of a
+// test tree declares its own. A new field of a spec fails here, so that the
+// trees are checked against it.
+func TestTestTreesUseTheBuilder(t *testing.T) {
 	t.Parallel()
 
 	tree, err := Build("prog", "Prog",
@@ -834,6 +845,7 @@ func TestBuilderLacksPrompt(t *testing.T) {
 			Example: []string{"prog delete a"},
 			Run:     noop[getIn, NoOutput],
 			Done:    func(getIn, NoOutput, time.Time) string { return "" },
+			Confirm: func(Ctx, getIn) (Prompt, error) { return Prompt{}, nil },
 		}),
 	)
 	require.NoError(t, err)
@@ -865,10 +877,22 @@ func TestBuilderLacksPrompt(t *testing.T) {
 	)
 	require.ElementsMatch(
 		t,
-		[]string{"count", "output", "config", "help"},
+		[]string{"count", "output", "config", "force", "help"},
 		names(1),
-		"the builder gives a command a flag of its own: if it is --force, make testTrees use it in place of their own field, and update this test",
+		"the builder gives a command that asks a flag of its own",
 	)
+
+	for _, in := range []reflect.Type{reflect.TypeFor[nodesDeleteIn](), reflect.TypeFor[usersDeleteIn](), reflect.TypeFor[policySetIn]()} {
+		for f := range in.Fields() {
+			require.NotEqual(
+				t,
+				"force",
+				f.Tag.Get("flag"),
+				"%s declares --force: the builder gives it to a command with Confirm",
+				in.Name(),
+			)
+		}
+	}
 
 	fields := func(typ reflect.Type) []string {
 		var out []string
@@ -891,6 +915,8 @@ func TestBuilderLacksPrompt(t *testing.T) {
 		"ReadsConfig",
 		"NeedsChange",
 		"Columns",
+		"Blocks",
+		"Confirm",
 		"NoRows",
 		"Run",
 		"Done",
@@ -900,7 +926,7 @@ func TestBuilderLacksPrompt(t *testing.T) {
 			t,
 			known,
 			fields(typ),
-			"%s has a new field: if it is the prompt (and --force), make testTrees use it in place of their own field; then add it here",
+			"%s has a new field: if the test trees need it, give it to them; then add it here",
 			typ.Name(),
 		)
 	}

@@ -33,7 +33,7 @@ func TestResolve(t *testing.T) {
 			rows,
 			word,
 			"user",
-			userCandidates,
+			userCandidates(),
 			func(u clientv0.User) string { return u.Id },
 			func(u clientv0.User) []string { return []string{u.Email, u.Name, u.ProviderId} },
 		)
@@ -46,7 +46,7 @@ func TestResolve(t *testing.T) {
 			users,
 			word,
 			"user",
-			userCandidates,
+			userCandidates(),
 			func(u clientv0.User) string { return u.Id },
 			func(u clientv0.User) []string { return []string{u.Email, u.Name, u.ProviderId} },
 		)
@@ -103,7 +103,7 @@ func TestResolve(t *testing.T) {
 		both,
 		"x@y.z",
 		"user",
-		userCandidates,
+		userCandidates(),
 		func(u clientv0.User) string { return u.Id },
 		func(u clientv0.User) []string { return []string{u.Email, u.Name, u.ProviderId} },
 	)
@@ -116,7 +116,7 @@ func TestResolve(t *testing.T) {
 func TestCandidatesChecked(t *testing.T) {
 	t.Parallel()
 
-	for _, c := range candidates {
-		require.NoError(t, c.Check())
+	for _, e := range entities() {
+		require.NoError(t, e.check(), e.kind)
 	}
 }
