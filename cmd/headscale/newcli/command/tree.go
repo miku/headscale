@@ -159,6 +159,10 @@ type configFile Path
 
 var errConfigEmpty = errors.New("it takes a path")
 
+// errPathEmpty is an empty file argument or flag, a Path: the same mistake
+// as an empty --config, and a Path may also be - for stdin.
+var errPathEmpty = errors.New("it takes a path, or - for stdin")
+
 func (p *configFile) UnmarshalText(b []byte) error {
 	if len(b) == 0 {
 		return errConfigEmpty

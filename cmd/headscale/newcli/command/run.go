@@ -165,25 +165,26 @@ func (t *Tree) run(argv []string, env Env, raw io.Writer, whole *[]wholeWord) er
 			string(file.Config),
 			getenv(env.Environ, "HEADSCALE_CONFIG"),
 		),
-		stdin:    env.Stdin,
-		stdout:   env.Stdout,
-		raw:      raw,
-		stderr:   env.Stderr,
-		program:  t.name,
-		Environ:  env.Environ,
-		terminal: env.Terminal,
-		screen:   env.StdoutTerminal,
-		width:    env.Width,
-		askWidth: env.StderrWidth,
-		colour:   env.StdoutTerminal && getenv(env.Environ, "NO_COLOR") == "",
-		answers:  bufio.NewReader(stdin),
-		discard:  env.DiscardInput,
-		entities: t.entities,
-		line:     line,
-		json:     output.Output != "" || own.Output != "",
-		now:      env.Now,
-		build:    env.Version,
-		releases: env.Releases,
+		stdin:     env.Stdin,
+		stdout:    env.Stdout,
+		raw:       raw,
+		stderr:    env.Stderr,
+		program:   t.name,
+		Environ:   env.Environ,
+		terminal:  env.Terminal,
+		screen:    env.StdoutTerminal,
+		width:     env.Width,
+		askWidth:  env.StderrWidth,
+		colour:    env.StdoutTerminal && getenv(env.Environ, "NO_COLOR") == "",
+		answers:   bufio.NewReader(stdin),
+		discard:   env.DiscardInput,
+		stdinFile: fromStdin(line),
+		entities:  t.entities,
+		line:      line,
+		json:      output.Output != "" || own.Output != "",
+		now:       env.Now,
+		build:     env.Version,
+		releases:  env.Releases,
 	}
 
 	// A file that is named and not there is a mistake, for every command
@@ -515,7 +516,14 @@ func (c Ctx) confirm(p Prompt, before string) (bool, error) {
 		action += " " + warning
 	}
 
-	if !c.terminal {
+	switch {
+	case c.stdinFile:
+		//nolint:err113 // a sentence of the CLI
+		return false, fmt.Errorf(
+			"confirmation needed, but stdin is the file given as -, so it cannot answer.\n%s",
+			action,
+		)
+	case !c.terminal:
 		//nolint:err113 // a sentence of the CLI
 		return false, fmt.Errorf(
 			"confirmation needed, but there is no terminal.\n%s",

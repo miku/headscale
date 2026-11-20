@@ -12,12 +12,18 @@ package command
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/juanfont/headscale/cmd/headscale/newcli/table"
 	"github.com/juanfont/headscale/cmdline"
@@ -200,8 +206,10 @@ type Ctx struct {
 	// askWidth is the width of stderr's terminal, which a question is
 	// written to; 0 when unknown.
 	askWidth int
-	// answers reads the replies to prompts from stdin.
-	answers *bufio.Reader
+	// answers reads the replies to prompts from stdin; stdinFile is a line
+	// that gives - for a Path, so stdin is that file and answers nothing.
+	answers   *bufio.Reader
+	stdinFile bool
 	// discard drops the answers typed and not yet read; nil drops none.
 	discard func()
 	// entities are the tree's types of target: the retry of a write the
@@ -222,6 +230,128 @@ func (c Ctx) Note(line string) {
 	if !c.json {
 		_, _ = io.WriteString(c.stderr, line+"\n")
 	}
+}
+
+// Stdin is what the command reads, such as a file given as -.
+func (c Ctx) Stdin() io.Reader {
+	if c.stdin == nil {
+		return strings.NewReader("")
+	}
+
+	return c.stdin
+}
+
+// maxRead is the most ReadFile reads: more than any file a command takes,
+// and an end for a device that never ends, such as /dev/zero.
+const maxRead = 16 << 20
+
+// ReadFile is the file p, or stdin for -, whole, at most 16 MiB, and
+// UTF-8 text: every file a command takes is a text, and the server reads
+// no other. Its error is a sentence that names the file as typed, and
+// stdin as (stdin). Stdin on a terminal says on stderr how to end it.
+func (c Ctx) ReadFile(p Path) ([]byte, error) {
+	name := table.Visible(string(p), "")
+	if p == "-" {
+		name = "(stdin)"
+	}
+
+	if p == "-" && c.terminal {
+		_, _ = io.WriteString(
+			c.stderr,
+			"Reading from stdin: end with Ctrl-D at the start of a line.\n",
+		)
+	}
+
+	r := c.Stdin()
+
+	if p != "-" {
+		f, err := os.Open(string(p))
+
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			//nolint:err113,staticcheck // a sentence of the CLI
+			return nil, fmt.Errorf("the file %s does not exist.", name)
+		case err != nil:
+			//nolint:err113,staticcheck // a sentence of the CLI
+			return nil, fmt.Errorf(
+				"the file %s cannot be read: %s.",
+				name,
+				causeOf(err),
+			)
+		}
+
+		defer f.Close()
+
+		st, err := f.Stat()
+		if err == nil && st.IsDir() {
+			//nolint:err113,staticcheck // a sentence of the CLI
+			return nil, fmt.Errorf("%s is a directory, not a file.", name)
+		}
+
+		r = f
+	}
+
+	b, err := io.ReadAll(io.LimitReader(r, maxRead+1))
+
+	switch {
+	case err != nil:
+		//nolint:err113,staticcheck // a sentence of the CLI
+		return nil, fmt.Errorf("the file %s cannot be read: %s.", name, causeOf(err))
+	case len(b) > maxRead:
+		//nolint:err113,staticcheck // a sentence of the CLI
+		return nil, fmt.Errorf(
+			"%s is larger than 16 MiB, more than a command reads.",
+			name,
+		)
+	case !utf8.Valid(b):
+		//nolint:err113,staticcheck // a sentence of the CLI
+		return nil, fmt.Errorf(
+			"%s is not UTF-8 text: line %d holds a byte that is not.",
+			name,
+			notUTF8(b),
+		)
+	}
+
+	return b, nil
+}
+
+// notUTF8 is the line of the first byte of b that is not UTF-8, from 1.
+func notUTF8(b []byte) int {
+	i := 0
+	for i < len(b) {
+		r, n := utf8.DecodeRune(b[i:])
+		if r == utf8.RuneError && n == 1 {
+			break
+		}
+
+		i += n
+	}
+
+	return 1 + bytes.Count(b[:i], []byte("\n"))
+}
+
+// fromStdin reports whether line gives - for an argument or a flag that is
+// a Path: stdin is then that file.
+func fromStdin(line *cmdline.Line) bool {
+	path := reflect.TypeFor[Path]()
+
+	for i, a := range line.Command.Args {
+		if i < len(line.Args) && a.Type == path && !a.List && line.Args[i] == "-" {
+			return true
+		}
+	}
+
+	// --config is the builder's, and never reads stdin.
+	for _, g := range line.Flags {
+		for _, f := range line.Command.Flags {
+			if f.Name == g.Name && f.Name != "config" && f.Type == path &&
+				g.Value == "-" {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // Now is the time the command runs at.
