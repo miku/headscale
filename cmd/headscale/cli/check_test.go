@@ -301,7 +301,7 @@ func TestCheckAll(t *testing.T) {
 		cfg := writeServerConfig(t, dir, fmt.Sprintf("policy:\n  path: policy.hujson\nderp:\n  paths: [%q]\n", derpMap))
 
 		out, err := runCheck(t, checkAllCmd, cfg)
-		require.ErrorIs(t, err, errCheckFailed)
+		require.ErrorIs(t, err, config.ErrCheckFailed)
 		require.ErrorContains(t, err, "1 of 3 files")
 
 		// Keys are padded to the longest, noise.private_key_path.
@@ -332,7 +332,7 @@ func TestCheckAll(t *testing.T) {
 		cfg := writeFile(t, dir, "config.yaml", "server_url: ftp://x\n")
 
 		out, err := runCheck(t, checkAllCmd, cfg)
-		require.ErrorIs(t, err, errCheckFailed)
+		require.ErrorIs(t, err, config.ErrCheckFailed)
 		require.True(t, strings.HasPrefix(out, "FAIL  config  "+cfg+"\n"), out)
 		require.Contains(t, out, "server_url")
 	})
