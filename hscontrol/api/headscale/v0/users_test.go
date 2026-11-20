@@ -281,7 +281,7 @@ func TestGetUser(t *testing.T) {
 				Name: stored[1].GivenName(),
 			},
 		},
-		Created: alice.CreatedAt.UTC(),
+		Created: micro(alice.CreatedAt),
 	}, got)
 
 	for _, path := range []string{"999", "abc", "-1", "1.0", "0", "007", "+7", "9223372036854775808", "18446744073709551616"} {
