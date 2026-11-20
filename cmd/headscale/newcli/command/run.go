@@ -357,7 +357,7 @@ func printOne[Out any](
 		return writeText(c.stdout, text)
 	}
 
-	return table.Sheet(c.stdout, out, cols, c.Now())
+	return table.Sheet(c.stdout, out, cols, nil, c.Now())
 }
 
 // printList prints the rows of a ListSpec: the array of their bodies as
@@ -384,7 +384,7 @@ func printList[Row any](
 	case !c.json && len(rows) == 0 && c.screen:
 		return writeText(c.stdout, noRows)
 	case !c.json:
-		return table.Render(c.stdout, rows, cols, c.Now())
+		return table.Render(c.stdout, rows, cols, c.Now(), nil)
 	}
 
 	return writeJSON(

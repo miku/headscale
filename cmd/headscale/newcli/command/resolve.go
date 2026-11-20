@@ -103,7 +103,7 @@ func resolve[T any](
 	var b bytes.Buffer
 
 	// The candidates show no time, so no clock is needed.
-	_ = table.Render(&b, matches, cols.Showing(matches, word), time.Time{})
+	_ = table.Render(&b, matches, cols.Showing(matches, word), time.Time{}, nil)
 
 	var list strings.Builder
 
