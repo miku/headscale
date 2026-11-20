@@ -2,6 +2,7 @@ package newcli
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 
@@ -39,13 +40,26 @@ func running(docs bool) func(testing.TB, *fixture, result) string {
 	}
 }
 
-// startsWith is a page that starts with its first line.
-func startsWith(first string) func(testing.TB, *fixture, result) string {
-	return func(tb testing.TB, _ *fixture, r result) string {
+// committed is a generated page of the repository: a stale page fails here.
+func committed(path string) func(testing.TB, *fixture, result) string {
+	return func(tb testing.TB, _ *fixture, _ result) string {
 		tb.Helper()
-		require.True(tb, strings.HasPrefix(r.stdout, first), r.stdout)
 
-		return r.stdout
+		b, err := os.ReadFile(path)
+		require.NoError(tb, err, "run go generate ./cmd/headscale/newcli/")
+
+		// The macros plugin of mkdocs reads a page as Jinja.
+		for _, jinja := range []string{"{{", "{%", "{#"} {
+			if strings.HasSuffix(path, ".md") && strings.Contains(string(b), jinja) {
+				tb.Errorf(
+					"%s holds %q, which mkdocs would expand as a macro: reword the help text that has it",
+					path,
+					jinja,
+				)
+			}
+		}
+
+		return string(b)
 	}
 }
 
@@ -180,14 +194,14 @@ var generateCases = []cliCase{
 	},
 
 	{
-		name: "cli-reference",
+		name: "cli-reference is the committed page",
 		args: "generate cli-reference",
-		want: startsWith("<!-- Generated from the command specs"),
+		want: committed("../../../docs/ref/cli.md"),
 	},
 	{
-		name: "man",
+		name: "man is the committed page",
 		args: "generate man",
-		want: startsWith(`.\" Generated from the command specs`),
+		want: committed("../../../docs/ref/headscale.1"),
 	},
 
 	{
@@ -202,4 +216,33 @@ func TestGenerate(t *testing.T) {
 	t.Parallel()
 
 	runCases(t, nil, generateCases)
+}
+
+// TestReferenceNamesEveryCommand: the reference page and the man page have
+// a section for every command, with its help, and the columns of a list.
+func TestReferenceNamesEveryCommand(t *testing.T) {
+	t.Parallel()
+
+	ref, err := os.ReadFile("../../../docs/ref/cli.md")
+	require.NoError(t, err)
+
+	man, err := os.ReadFile("../../../docs/ref/headscale.1")
+	require.NoError(t, err)
+
+	for _, c := range Tree().Commands() {
+		require.Contains(t, string(ref), "\n### headscale "+c.Path+"\n", "reference")
+		require.Contains(
+			t,
+			string(man),
+			`.SS "headscale `+strings.ReplaceAll(c.Path, "-", `\-`)+`"`,
+			"man page",
+		)
+	}
+
+	require.Contains(
+		t,
+		string(ref),
+		"Columns:\n\n```text\nCOLUMN",
+		"a list ends with its columns",
+	)
 }

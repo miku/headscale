@@ -9,6 +9,11 @@ import (
 	"tailscale.com/types/key"
 )
 
+// The pages are made by the binary that has this tree, so a stale page
+// shows as a change after `make generate`.
+//go:generate sh -c "go run -tags newcli .. generate cli-reference > ../../../docs/ref/cli.md"
+//go:generate sh -c "go run -tags newcli .. generate man > ../../../docs/ref/headscale.1"
+
 var generateGroup = command.Group{
 	Name:     "generate",
 	Short:    "Print a key, a config file or the pages made from the code",
