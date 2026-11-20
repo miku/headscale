@@ -53,8 +53,9 @@ type (
 	works      struct{}
 )
 
-// nodeRow is a node as the kit's nodes list shows it, with 001's columns,
-// so its list flags are the builder's.
+// nodeRow is a node as the corpus's nodes list shows it: a stand-in for
+// the corpus and the fuzz targets, which cannot import Headscale's tree.
+// The kit runs on Headscale's own nodes list (KitModel).
 type nodeRow struct {
 	ID        string         `json:"id"`
 	Name      string         `json:"name"`
@@ -238,9 +239,9 @@ func group(name, short string, nodes ...Node) Group {
 	return Group{Name: name, Short: short, Commands: nodes}
 }
 
-// testTrees are the trees of the corpus by name; "" is the kit's tree.
-var testTrees = map[string][]Node{
-	"": {
+// kitTree is the kit's tree of twelve commands, with the nodes list given.
+func kitTree(nodesList Node) []Node {
+	return []Node{
 		cmd[NoInput]("serve", "Run the control server", false, true),
 		cmd[NoInput]("version", "Print the version", true, true),
 		group(
@@ -255,7 +256,7 @@ var testTrees = map[string][]Node{
 			false,
 		),
 		group("nodes", "Manage nodes",
-			list[NoInput]("list", "List the nodes", nodeColumns, "ls"),
+			nodesList,
 			asking[nodesDeleteIn]("delete", "Delete a node", "rm"),
 			cmd[nodesSetIn]("set", "Change the name or expiry of a node", true, true),
 			group(
@@ -298,7 +299,13 @@ var testTrees = map[string][]Node{
 			"Manage the policy",
 			asking[policySetIn]("set", "Replace the policy"),
 		),
-	},
+	}
+}
+
+// testTrees are the trees of the corpus by name; "" is the kit's tree with
+// the stand-in nodes list.
+var testTrees = map[string][]Node{
+	"": kitTree(list[NoInput]("list", "List the nodes", nodeColumns, "ls")),
 	"pf": {
 		cmd[pfIn]("run", "Run", true, true, "r", "go"),
 		group("grp", "A group",
@@ -311,6 +318,9 @@ var testTrees = map[string][]Node{
 	"others": {cmd[othersIn]("test", "Test", false, false)},
 }
 
+// corpusAliases are the aliases the trees of the corpus may use.
+func corpusAliases() []string { return []string{"ls", "rm", "approve", "r", "go", "s", "sub2"} }
+
 // corpusTree builds a tree of the corpus.
 func corpusTree(tb testing.TB, name string) *Tree {
 	tb.Helper()
@@ -318,7 +328,7 @@ func corpusTree(tb testing.TB, name string) *Tree {
 	t, err := build(
 		"headscale",
 		"Headscale control server",
-		[]string{"ls", "rm", "approve", "r", "go", "s", "sub2"},
+		corpusAliases(),
 		nil,
 		testTrees[name]...)
 	require.NoError(tb, err)
