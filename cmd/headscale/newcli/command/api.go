@@ -586,6 +586,54 @@ func (a *API) CreateDebugNode(
 	return err
 }
 
+// GetPolicy is GET /policy.
+func (a *API) GetPolicy(ctx context.Context) (clientv0.Policy, error) {
+	return callOf[clientv0.Policy, clientv0.GetPolicyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.GetPolicy(ctx) },
+	)
+}
+
+// SetPolicy is PUT /policy with the policy file as the body, as it is; with
+// dryRun only its checks. It sends no If-Match: the person holds the file,
+// and the last writer wins.
+func (a *API) SetPolicy(
+	ctx context.Context,
+	pol []byte,
+	dryRun bool,
+) (clientv0.Policy, error) {
+	var dry *bool
+	if dryRun {
+		dry = &dryRun
+	}
+
+	return callOf[clientv0.Policy, clientv0.SetPolicyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) {
+			return c.SetPolicyWithBody(
+				ctx,
+				&clientv0.SetPolicyParams{DryRun: dry},
+				"application/hujson",
+				bytes.NewReader(pol),
+			)
+		},
+	)
+}
+
+// ReloadPolicy is POST /policy/reload. A policy it refuses leaves the one
+// in force, and its sentence says so.
+func (a *API) ReloadPolicy(ctx context.Context) (clientv0.Policy, error) {
+	p, err := callOf[clientv0.Policy, clientv0.ReloadPolicyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.ReloadPolicy(ctx) },
+	)
+	if pe, ok := errors.AsType[*ProblemError](err); ok {
+		pe.kept = true
+	}
+
+	return p, err
+}
+
 // callOf makes one request and reads its answer: a 2xx body as T, kept for
 // -o json; a 204 with no body for NoOutput; any other status as a
 // problem. R is the generated client's answer of the operation, which
