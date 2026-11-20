@@ -4,6 +4,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -1516,6 +1521,55 @@ var usersDeleteCases = []cliCase{
 	},
 
 	{
+		name:  "the answer of the delete is lost: what to look at",
+		args:  "users delete alice --with-nodes --force",
+		setup: cutOff("delete"),
+		env: []string{
+			"HEADSCALE_CLI_ADDRESS={proxy}",
+			"HEADSCALE_CLI_API_KEY={nobodykey}",
+		},
+		stderr: "Error: the server at {proxyhost} did not answer the change: the connection was closed.\n" + lookAt,
+		code:   1,
+		check:  gone(3, "mynode", "laptop", "phone"),
+	},
+	{
+		name:  "the answer of the delete is cut after its headers: it may have been made all the same",
+		args:  "users delete alice --with-nodes --force",
+		setup: cutOff("delete body"),
+		env: []string{
+			"HEADSCALE_CLI_ADDRESS={proxy}",
+			"HEADSCALE_CLI_API_KEY={nobodykey}",
+		},
+		stderr: "Error: the server at {proxyhost} did not answer the change: the connection was closed.\n" + lookAt,
+		code:   1,
+		check:  gone(3, "mynode", "laptop", "phone"),
+	},
+	{
+		name:  "the answer of the delete is of another version: it may have been made all the same",
+		args:  "users delete alice --with-nodes --force",
+		setup: cutOff("delete version"),
+		env: []string{
+			"HEADSCALE_CLI_ADDRESS={proxy}",
+			"HEADSCALE_CLI_API_KEY={nobodykey}",
+		},
+		release: "v0.30.0",
+		stderr:  "Error: this headscale is v0.30.0, the server is v0.31.0.\nThe CLI and the server must have the same major and minor version.\nIf you just upgraded, restart the server.\n" + lookAt,
+		code:    1,
+		check:   gone(3, "mynode", "laptop", "phone"),
+	},
+	{
+		name:  "the answer of the dry run is lost: nothing was deleted",
+		args:  "users delete alice --with-nodes --force",
+		setup: cutOff("dry run"),
+		env: []string{
+			"HEADSCALE_CLI_ADDRESS={proxy}",
+			"HEADSCALE_CLI_API_KEY={nobodykey}",
+		},
+		stderr: "Error: the server at {proxyhost} did not answer: the connection was closed.\nNothing was changed: run the command again.\n",
+		code:   1,
+		check:  kept(3, 3),
+	},
+	{
 		name:   "no user",
 		args:   "users delete nope --force",
 		stderr: "Error: no user matches \"nope\".\n",
@@ -1527,6 +1581,79 @@ var usersDeleteCases = []cliCase{
 		stderr: "Error: `users delete` needs 1 argument, got 2.\n\n  headscale users delete <user>\n",
 		code:   1,
 	},
+}
+
+// lookAt is what follows a delete whose answer was lost.
+const lookAt = "The change may have been made: look before you run the command again.\n" +
+	"To look: headscale users get 3\nIf no user matches, the delete was made.\n" +
+	"The delete removes all of it or nothing: a user that is still there lost nothing.\n"
+
+// cutOff is a proxy in front of the case's server that passes the
+// requests of what on to it, and hangs up before the CLI has the whole
+// answer: "delete" before the delete's headers, "delete body" after them
+// and half of its body, "delete version" not: its answer claims another
+// minor version, "dry run" before the dry run's headers. The
+// server did what was asked, and the CLI does not know. It calls with an
+// API key of nobody's, in the var nobodykey; the proxy is the var proxy.
+func cutOff(what string) func(tb testing.TB, f *fixture) {
+	return func(tb testing.TB, f *fixture) {
+		tb.Helper()
+
+		expiry := f.now.Add(time.Hour)
+		secret, _, err := f.srv.State().CreateAPIKey(&expiry)
+		require.NoError(tb, err)
+
+		target, err := url.Parse(f.vars["url"])
+		require.NoError(tb, err)
+
+		dry := map[string]string{"delete": "false", "delete body": "false", "delete version": "false", "dry run": "true"}[what]
+
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		hs := httptest.NewServer(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete || r.URL.Query().Get("dryRun") != dry {
+					proxy.ServeHTTP(w, r)
+
+					return
+				}
+
+				rec := httptest.NewRecorder()
+				proxy.ServeHTTP(rec, r)
+
+				rc := http.NewResponseController(w)
+
+				if what == "delete version" {
+					maps.Copy(w.Header(), rec.Header())
+					w.Header().Set("Headscale-Version", "v0.31.0")
+					w.WriteHeader(rec.Code)
+					_, _ = w.Write(rec.Body.Bytes())
+
+					return
+				}
+
+				if what == "delete body" {
+					maps.Copy(w.Header(), rec.Header())
+
+					w.WriteHeader(rec.Code)
+					_, _ = w.Write(rec.Body.Bytes()[:rec.Body.Len()/2])
+					_ = rc.Flush()
+				}
+
+				// A hijack that fails answers, and the case fails on what it
+				// prints.
+				conn, _, err := rc.Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}),
+		)
+		tb.Cleanup(hs.Close)
+
+		f.vars["proxy"], f.vars["proxyhost"], f.vars["nobodykey"] = hs.URL, strings.TrimPrefix(
+			hs.URL,
+			"http://",
+		), secret
+	}
 }
 
 func TestUsersDelete(t *testing.T) {
