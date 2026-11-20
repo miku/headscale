@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/scope"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 )
 
@@ -341,19 +342,22 @@ func (b Backend) createOAuthClient(
 		c.CreatedBy = new(types.UserID(*cr.credential.owner))
 	}
 
-	stored, secret, err := b.State.CreateOAuthClientIf(c, func() error {
-		p := b.tokenMayGive(ctx, want)
-		if p != nil {
-			return p
-		}
+	stored, secret, err := b.State.CreateOAuthClientIf(
+		c,
+		func(pol state.TagPolicy) error {
+			p := b.tokenMayGive(ctx, pol, want)
+			if p != nil {
+				return p
+			}
 
-		p = tagsNotPermitted(b.State, want)
-		if p != nil {
-			return p
-		}
+			p = tagsNotPermitted(pol, want)
+			if p != nil {
+				return p
+			}
 
-		return nil
-	})
+			return nil
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
