@@ -18,13 +18,55 @@ import (
 // FAIL.
 var ErrCheckFailed = errors.New("check failed")
 
+// MaxFileSize is what a check, or a command of the CLI, reads at most of one
+// file or of stdin, so that /dev/zero or an endless pipe is an error and not
+// all of the memory.
+// The server reads these files whole, with no limit of its own, so the
+// limit is far above any real one: a check must not refuse a file the
+// server takes.
+const MaxFileSize int64 = 16 << 20
+
+// ErrTooLarge is a file or stdin larger than [MaxFileSize].
+var ErrTooLarge = errors.New("more than a command reads")
+
+// ReadAtMost reads r, named name in its error, and fails when it holds more
+// than limit bytes.
+func ReadAtMost(name string, r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d MiB, %w", name, limit>>20, ErrTooLarge)
+	}
+
+	return b, nil
+}
+
+// readFile reads the file at path, at most limit bytes of it when limit is
+// not 0.
+func readFile(path string, limit int64) ([]byte, error) {
+	if limit == 0 {
+		return os.ReadFile(path)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	return ReadAtMost(path, f, limit)
+}
+
 // CheckConfig loads the configuration as serve does, from path, or found
 // in the places serve searches when path is "", and validates it. The
 // result is never nil: its Config is set once loading succeeded, also when
 // validation fails, and its Warnings hold what loading and validation warn
 // about.
 func CheckConfig(path string, environ []string) (*Loaded, error) {
-	return validated(LoadFile(path, environ))
+	return validated(loadFile(path, read{limit: MaxFileSize}, environ))
 }
 
 // CheckConfigData is [CheckConfig] of a configuration that the caller read,
@@ -52,7 +94,11 @@ func validated(l *Loaded, err error) (*Loaded, error) {
 // LoadFile is [Load] of the file at path, or of the one found in the places
 // serve searches when path is "", with an error that names the file.
 func LoadFile(path string, environ []string) (*Loaded, error) {
-	l, err := Load(path, path != "", environ)
+	return loadFile(path, read{}, environ)
+}
+
+func loadFile(path string, r read, environ []string) (*Loaded, error) {
+	l, err := load(path, path != "", r, environ)
 
 	switch {
 	case err != nil && path != "":
@@ -73,7 +119,7 @@ func (l *Loaded) Source() string {
 // CheckPolicy checks the policy file at path as "headscale check policy"
 // does, its tests and sshTests included, and counts the tests that passed.
 func CheckPolicy(path string) (int, error) {
-	b, err := os.ReadFile(path)
+	b, err := readFile(path, MaxFileSize)
 	if err != nil {
 		return 0, fmt.Errorf("reading policy file: %w", err)
 	}

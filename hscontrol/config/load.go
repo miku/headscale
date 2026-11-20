@@ -451,11 +451,12 @@ func LoadData(name, ext string, data []byte, environ []string) (*Loaded, error) 
 	return load(name, true, read{data: data, ext: ext}, environ)
 }
 
-// read is the file when the caller read it: its data, in the format ext
-// names. Without data, loadFile reads the file.
+// read is how loadFile gets the file: data in the format ext when a caller
+// read it, else at most limit bytes of the file (0 is no limit).
 type read struct {
-	data []byte
-	ext  string
+	data  []byte
+	ext   string
+	limit int64
 }
 
 func load(path string, isFile bool, r read, environ []string) (*Loaded, error) {
@@ -517,7 +518,7 @@ func (s *configSource) loadFile() error {
 
 	raw := s.read.data
 	if raw == nil {
-		raw, err = os.ReadFile(s.file)
+		raw, err = readFile(s.file, s.read.limit)
 		if err != nil {
 			return fmt.Errorf("fatal error reading config file: %w", err)
 		}
