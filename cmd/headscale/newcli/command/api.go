@@ -353,6 +353,99 @@ func (a *API) DeleteAuthKey(ctx context.Context, id string) error {
 	return err
 }
 
+// ListAPIKeys is every page of GET /api-keys, revoked keys included.
+func (a *API) ListAPIKeys(ctx context.Context) ([]clientv0.APIKey, error) {
+	return walkOf[clientv0.APIKey, clientv0.ListAPIKeysResponse](
+		a,
+		"apiKeys",
+		func(c *clientv0.Client, p page) (*http.Response, error) {
+			return c.ListAPIKeys(
+				ctx,
+				&clientv0.ListAPIKeysParams{PageSize: &p.size, PageToken: p.token},
+			)
+		},
+	)
+}
+
+// GetAPIKey is GET /api-keys/{id}.
+func (a *API) GetAPIKey(ctx context.Context, id string) (clientv0.APIKey, error) {
+	return callOf[clientv0.APIKey, clientv0.GetAPIKeyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.GetAPIKey(ctx, id) },
+	)
+}
+
+// CreateAPIKey is POST /api-keys. Its answer is the one that holds the
+// secret.
+func (a *API) CreateAPIKey(
+	ctx context.Context,
+	body clientv0.CreateAPIKeyBody,
+) (clientv0.CreatedAPIKey, error) {
+	return callOf[clientv0.CreatedAPIKey, clientv0.CreateAPIKeyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.CreateAPIKey(ctx, body) },
+	)
+}
+
+// DeleteAPIKey is DELETE /api-keys/{id}: it revokes the key.
+func (a *API) DeleteAPIKey(ctx context.Context, id string) error {
+	_, err := callOf[NoOutput, clientv0.DeleteAPIKeyResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.DeleteAPIKey(ctx, id) },
+	)
+
+	return err
+}
+
+// ListOAuthClients is every page of GET /oauth-clients, revoked clients
+// included.
+func (a *API) ListOAuthClients(ctx context.Context) ([]clientv0.OAuthClient, error) {
+	return walkOf[clientv0.OAuthClient, clientv0.ListOAuthClientsResponse](
+		a,
+		"oauthClients",
+		func(c *clientv0.Client, p page) (*http.Response, error) {
+			return c.ListOAuthClients(
+				ctx,
+				&clientv0.ListOAuthClientsParams{PageSize: &p.size, PageToken: p.token},
+			)
+		},
+	)
+}
+
+// GetOAuthClient is GET /oauth-clients/{id}.
+func (a *API) GetOAuthClient(
+	ctx context.Context,
+	id string,
+) (clientv0.OAuthClient, error) {
+	return callOf[clientv0.OAuthClient, clientv0.GetOAuthClientResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.GetOAuthClient(ctx, id) },
+	)
+}
+
+// CreateOAuthClient is POST /oauth-clients. Its answer is the one that
+// holds the secret.
+func (a *API) CreateOAuthClient(
+	ctx context.Context,
+	body clientv0.CreateOAuthClientBody,
+) (clientv0.CreatedOAuthClient, error) {
+	return callOf[clientv0.CreatedOAuthClient, clientv0.CreateOAuthClientResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.CreateOAuthClient(ctx, body) },
+	)
+}
+
+// DeleteOAuthClient is DELETE /oauth-clients/{id}: it revokes the client
+// and every token of it.
+func (a *API) DeleteOAuthClient(ctx context.Context, id string) error {
+	_, err := callOf[NoOutput, clientv0.DeleteOAuthClientResponse](
+		a,
+		func(c *clientv0.Client) (*http.Response, error) { return c.DeleteOAuthClient(ctx, id) },
+	)
+
+	return err
+}
+
 // callOf makes one request and reads its answer: a 2xx body as T, kept for
 // -o json; a 204 with no body for NoOutput; any other status as a
 // problem. R is the generated client's answer of the operation, which

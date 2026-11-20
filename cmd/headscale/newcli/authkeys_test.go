@@ -396,7 +396,7 @@ var authKeysCreateCases = []cliCase{
 	{
 		name:   "a user and tags",
 		args:   "auth keys create alice,tag:ci",
-		stderr: "Error: a key is owned by one user or by tags, not both.\n",
+		stderr: "Error: a key needs one owner: one user, or tags, not both.\n",
 		code:   1,
 	},
 	{
@@ -408,7 +408,7 @@ var authKeysCreateCases = []cliCase{
 	{
 		name:   "a tag that is not in the policy",
 		args:   "auth keys create tag:serverr --reusable",
-		stderr: "Error: these tags are not in the policy: tag:serverr\n",
+		stderr: "Error: these tags are not in the policy: tag:serverr.\n",
 		code:   1,
 	},
 	{
@@ -420,7 +420,7 @@ var authKeysCreateCases = []cliCase{
 	{
 		name:   "never",
 		args:   "auth keys create alice --expiry never",
-		stderr: "Error: \"never\" is not a valid --expiry: it is a time, a date or a duration such as 90d.\n",
+		stderr: "Error: a key must have an expiry: a time, a date or a duration such as 90d.\n",
 		code:   1,
 	},
 	{
@@ -432,7 +432,7 @@ var authKeysCreateCases = []cliCase{
 	{
 		name:   "now",
 		args:   "auth keys create alice --expiry now",
-		stderr: "Error: \"now\" is not a valid --expiry: it is a time, a date or a duration such as 90d.\n",
+		stderr: "Error: a key must have an expiry: a time, a date or a duration such as 90d.\n",
 		code:   1,
 	},
 	{
@@ -502,8 +502,8 @@ var authKeysCreateCases = []cliCase{
 		args:  "auth keys create tag:build",
 		setup: withToken([]string{"tag:ci"}, "auth_keys"),
 		env:   tokenEnv,
-		stderr: "Error: this credential may not do that.\nAn OAuth access token gives, takes and makes keys for only tags it holds or owns, " +
-			"and changes only a node whose tags are all its own; an API key may give any tag of the policy.\n",
+		stderr: "Error: this credential may not do that.\nAn OAuth access token gives a key or an OAuth client only tags it holds or owns; " +
+			"an API key may give any tag of the policy.\n",
 		code: 1,
 	},
 	{
