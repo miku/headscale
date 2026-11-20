@@ -395,7 +395,9 @@ func loadConfig(file string, environ []string) (*types.Config, error) {
 	return l.Config, nil
 }
 
-// getenv is the last value of name, as config.Load reads it.
+// getenv is the last value of name. A process holds each variable once, so
+// only a test or an embedder can give one twice; config.Load's search takes
+// the first HOME or XDG_* then.
 func getenv(environ []string, name string) string {
 	for _, kv := range slices.Backward(environ) {
 		if v, ok := strings.CutPrefix(kv, name+"="); ok {
