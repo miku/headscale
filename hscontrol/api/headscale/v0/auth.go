@@ -218,6 +218,7 @@ var refused = []error{
 	gorm.ErrRecordNotFound,
 	db.ErrAPIKeyFailedToParse,
 	db.ErrAPIKeyExpired,
+	db.ErrAPIKeyRevoked,
 	db.ErrAccessTokenFailedToParse,
 	db.ErrAccessTokenExpired,
 	db.ErrAccessTokenClientRevoked,
