@@ -931,6 +931,7 @@ func TestTestTreesUseTheBuilder(t *testing.T) {
 		"EmptyList",
 		"Valid",
 		"NoRows",
+		"Only",
 		"Run",
 		"Done",
 	}
