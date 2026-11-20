@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -749,6 +750,7 @@ var scopes002 = map[string]string{
 	"getOAuthClient":    "oauth_keys:read",
 	"createOAuthClient": "oauth_keys",
 	"deleteOAuthClient": "oauth_keys",
+	"deleteUser":        "users; withNodes: devices:core",
 }
 
 func TestScopesAre002s(t *testing.T) {
@@ -765,6 +767,16 @@ func TestScopesAre002s(t *testing.T) {
 					s = "any"
 				}
 			}
+
+			parts := []string{s}
+
+			if ps, ok := op.Extensions[paramScopesExtension].(map[string][]string); ok {
+				for _, param := range slices.Sorted(maps.Keys(ps)) {
+					parts = append(parts, param+": "+strings.Join(ps[param], " "))
+				}
+			}
+
+			s = strings.Join(parts, "; ")
 
 			got[op.OperationID] = s
 		}
