@@ -3105,8 +3105,8 @@ func (s *State) ListAuthKeysPage(ctx context.Context, after uint64, limit int, f
 
 // GetAuthKey is the auth key with id, revoked or not, and whether a node
 // refers to it.
-func (s *State) GetAuthKey(id uint64) (*types.PreAuthKey, bool, error) {
-	return s.db.GetPreAuthKeyWithReference(id)
+func (s *State) GetAuthKey(ctx context.Context, id uint64) (*types.PreAuthKey, bool, error) {
+	return s.db.GetPreAuthKeyWithReference(ctx, id)
 }
 
 // Test helpers for the state layer
@@ -3336,8 +3336,8 @@ func (s *State) NodeIndex() *SnapshotIndex {
 
 // GetUsersByIDs is the users with ids, by ID, read in one query; an ID no
 // user has is missing.
-func (s *State) GetUsersByIDs(ids []types.UserID) (map[types.UserID]types.UserView, error) {
-	users, err := s.db.GetUsersByIDs(ids)
+func (s *State) GetUsersByIDs(ctx context.Context, ids []types.UserID) (map[types.UserID]types.UserView, error) {
+	users, err := s.db.GetUsersByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -3668,11 +3668,7 @@ func (s *State) applyAuthNodeUpdate(params authNodeUpdateParams) (types.NodeView
 
 	rejectedTags := s.validateRequestTagsForReauth(params.ExistingNode, authUser, requestTags)
 	if len(rejectedTags) > 0 {
-		return types.NodeView{}, types.NodeView{}, fmt.Errorf(
-			"%w %v are invalid or not permitted",
-			ErrRequestedTagsInvalidOrNotPermitted,
-			rejectedTags,
-		)
+		return types.NodeView{}, types.NodeView{}, &TagsNotPermittedError{Tags: rejectedTags}
 	}
 
 	// Re-auth rotates the NodeKey to the client-supplied value. Enforce the
@@ -3884,7 +3880,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		// Validate all tags before applying - reject if any tag is not permitted
 		rejectedTags := s.validateRequestTags(nodeToRegister.View(), params.Hostinfo.RequestTags)
 		if len(rejectedTags) > 0 {
-			return types.NodeView{}, fmt.Errorf("%w %v are invalid or not permitted", ErrRequestedTagsInvalidOrNotPermitted, rejectedTags)
+			return types.NodeView{}, &TagsNotPermittedError{Tags: rejectedTags}
 		}
 
 		// All tags are approved - apply them
