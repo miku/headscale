@@ -487,11 +487,18 @@ func (c Ctx) confirm(p Prompt, before string) (bool, error) {
 		return false, nil
 	}
 
+	question, action := p.Question, "Run again with --force to "+p.Action+"."
+	if p.Warning != nil {
+		if w := p.Warning(); w != "" {
+			question, action = question+" "+w, action+" "+w
+		}
+	}
+
 	if !c.terminal {
-		//nolint:err113,staticcheck // a sentence of the CLI
+		//nolint:err113 // a sentence of the CLI
 		return false, fmt.Errorf(
-			"confirmation needed, but there is no terminal.\nRun again with --force to %s.",
-			p.Action,
+			"confirmation needed, but there is no terminal.\n%s",
+			action,
 		)
 	}
 
@@ -503,7 +510,7 @@ func (c Ctx) confirm(p Prompt, before string) (bool, error) {
 		}
 	}
 
-	_, err := io.WriteString(c.stderr, p.Question+" [y/N] ")
+	_, err := io.WriteString(c.stderr, question+" [y/N] ")
 	if err != nil {
 		return false, err
 	}

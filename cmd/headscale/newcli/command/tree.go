@@ -56,6 +56,8 @@ type leaf struct {
 	force bool
 	// secret is a command that prints a secret once: Spec.Secret.
 	secret bool
+	// end is the delete of a credential, made by NewEnd.
+	end bool
 	// hint follows a wrong argument count or an empty list argument;
 	// emptyList follows the sentence of an empty list argument.
 	hint      func(args []string) string
@@ -666,6 +668,10 @@ func build(
 				bad("%v", errNoAsk)
 			}
 
+			if n.name == "delete" && revokable(n.target) && !n.end {
+				bad("%v", errNotEnd)
+			}
+
 			if e, ok := t.entities[n.target]; n.target != nil &&
 				hasJSON(n.target, "revision") &&
 				(!ok || e.read == nil) {
@@ -835,6 +841,9 @@ type Command struct {
 	Path    string
 	Example []string
 	Aliases []string
+	// Secret prints a secret once: it makes a credential, whose group the
+	// tests of every kind of credential run on.
+	Secret bool
 }
 
 // Commands lists every command that runs, in the order of the tree.
@@ -851,6 +860,7 @@ func (t *Tree) Commands() []Command {
 					Path:    strings.Join(c.Path, " "),
 					Example: l.example,
 					Aliases: l.aliases,
+					Secret:  l.secret,
 				},
 			)
 		}
