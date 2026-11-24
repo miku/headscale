@@ -59,3 +59,6 @@ __debug_bin
 node_modules/
 package-lock.json
 package.json
+
+# Rapid writes the input of a failed property here; a fix comes with a plain test instead.
+**/testdata/rapid/
