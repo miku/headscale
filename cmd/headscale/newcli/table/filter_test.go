@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -399,6 +400,38 @@ func TestIDOrderGrid(t *testing.T) {
 
 	cols.Sort(rows, "id", time.Time{})
 	require.Equal(t, want, rows)
+}
+
+// TestIDMixedBaseBound holds examples of the shortcut of exact.log2, a
+// decimal ID against a hexadecimal threshold beyond big.Float's exponents:
+// each row is a neighbour that compares exactly or ties today. Where a tie
+// starts depends on how near the neighbour is.
+func TestIDMixedBaseBound(t *testing.T) {
+	t.Parallel()
+
+	type item struct {
+		ID string `json:"id"`
+	}
+
+	cols := Columns[item]{{Name: "id", Field: "id"}}
+
+	for _, tt := range []struct {
+		id, threshold string
+		less, greater bool
+	}{
+		{"1e-1" + strings.Repeat("0", 60), "0x1p-3321928094887362347870319429489390175864831393024580612054750", true, false},
+		{"1e-1" + strings.Repeat("0", 60), "0x1p-3321928094887362347870319429489390175864831393024580612054756", false, false},
+		{"1e-1" + strings.Repeat("0", 65), "0x1p-332192809488736234787031942948939017586483139302458061205475639575", false, false},
+	} {
+		for op, want := range map[string]bool{"<": tt.less, ">": tt.greater} {
+			f, err := cols.ParseFilter("id" + op + tt.threshold)
+			require.NoError(t, err)
+
+			got, err := f.Match(item{tt.id}, time.Time{})
+			require.NoError(t, err)
+			require.Equal(t, want, got, "%s %s", op, tt.threshold[:12])
+		}
+	}
 }
 
 // TestSortKeepsTies: rows with the same value keep the order of the API,

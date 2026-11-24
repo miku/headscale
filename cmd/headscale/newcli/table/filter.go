@@ -729,9 +729,11 @@ func (x exact) cmp(y exact) int {
 }
 
 // log2 is log2 of |x|, to order a decimal against a binary number beyond
-// big.Float's exponents. shortcut: its mantissa part is a float64, so two
-// such numbers within one part in 2^50 of each other may order wrong; at
-// those exponents only a contrived spelling comes that near.
+// big.Float's exponents. shortcut: it works at 200 bits with a float64
+// mantissa, so two numbers whose log2 differ by less than its rounding
+// compare as equal. That rounding grows with the exponent: the larger the
+// exponent, the farther apart a tie can be (TestIDMixedBaseBound holds
+// examples). A real fix needs log2(10) to as many bits as the exponent has.
 func (x exact) log2() *big.Float {
 	const prec = 200
 
