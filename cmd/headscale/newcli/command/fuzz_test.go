@@ -460,6 +460,11 @@ func TestTabReport(t *testing.T) {
 		// column in it is not.
 		{list, "--columns=id,-ho", "id,-hostname", cmdline.NoSpace, false},
 		{list, "--columns=id,-ho", "id,-hostnamee", cmdline.NoSpace, true},
+		// The lead reviewer's row: the split spelling, decided as the inline.
+		{append(slices.Clone(list), "--columns"), "id,-ho", "id,-hostnamee", cmdline.NoSpace, true},
+		{append(slices.Clone(list), "--columns"), "id,-ho", "id,-hostname", cmdline.NoSpace, false},
+		{append(slices.Clone(list), "--sort"), "na", "namee", 0, true},
+		{append(slices.Clone(list), "--sort"), "na", "name", 0, false},
 		{list, "--columns=", "idd", cmdline.NoSpace, true},
 		// Commands and flags.
 		{[]string{"nodes"}, "l", "ls", 0, false},
@@ -532,10 +537,14 @@ func tabReport(
 		return "", false
 	}
 
+	flag, _ := valueOf(words, cur)
 	isCmd := o.kind == "unknown-command" && o.word == word
 	isFlag := strings.HasPrefix(word, "-") && o.word == t0.long(word) &&
 		(o.kind == "unknown-flag" || o.kind == "flag-repeated" || o.kind == "bad-value")
-	isFilter := o.kind == "bad-value" && o.word == "filter"
+	// The value of the flag being completed, in either spelling.
+	isValue := o.kind == "bad-value" && strings.HasPrefix(flag, "-") &&
+		o.word == t0.long(flag)
+	isFilter := isValue && o.word == "filter"
 
 	if o.kind == "bad-value" {
 		_, _, err := t0.check(line(word))
@@ -548,7 +557,7 @@ func tabReport(
 		}
 	}
 
-	if !isCmd && !isFlag && !isFilter {
+	if !isCmd && !isFlag && !isValue {
 		return "", false
 	}
 
@@ -560,18 +569,27 @@ func tabReport(
 	), true
 }
 
+// valueOf is the flag whose value cur is and that value: "--x=v" inline,
+// or "v" after the word "--x". The flag is "" or not a flag for anything
+// else.
+func valueOf(words []string, cur string) (string, string) {
+	if flag, value, ok := strings.Cut(cur, "="); ok && strings.HasPrefix(cur, "-") {
+		return flag, value
+	}
+
+	if len(words) == 0 {
+		return "", cur
+	}
+
+	return words[len(words)-1], cur
+}
+
 // sealedChanged reports whether cand, the value Tab offers for --columns or
 // --filter, changes what was typed: everything through the last comma must
 // be the same on both sides, and the rest must extend the typed item, as
 // one item.
 func sealedChanged(t0 *Tree, words []string, cur, cand string) bool {
-	flag, value, inline := strings.Cut(cur, "=")
-	if !inline || !strings.HasPrefix(cur, "-") {
-		flag, value = "", cur
-		if len(words) > 0 {
-			flag = words[len(words)-1]
-		}
-	}
+	flag, value := valueOf(words, cur)
 
 	f := t0.long(flag)
 	if (f != "filter" && f != "columns") || !strings.HasPrefix(flag, "-") {
