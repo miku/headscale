@@ -267,6 +267,7 @@ jobs:
           - TestAuthWebFlowLogoutAndReloginSameUser
           - TestAuthWebFlowReloginExpiredNode
           - TestAuthWebFlowLogoutAndReloginNewUser
+          - TestAuthWebFlowPageCommand
           - TestTailscaleCert
           - TestTLSCertificateReload
           - TestApiKeyCommand
@@ -355,6 +356,7 @@ jobs:
           - TestSSHCheckModeAutoApprove
           - TestSSHCheckModeSessionLossReDelegates
           - TestSSHCheckModeNegativeCLI
+          - TestSSHCheckPageCommand
           - TestSSHLocalpart
           - TestTagsAuthKeyWithTagRequestDifferentTag
           - TestTagsAuthKeyWithTagNoAdvertiseFlag

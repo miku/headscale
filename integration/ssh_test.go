@@ -1470,6 +1470,53 @@ func TestSSHCheckModeNegativeCLI(t *testing.T) {
 	}
 }
 
+// TestSSHCheckPageCommand approves an SSH check with the command its page
+// prints, as an admin who opens the link of the banner and copies it does.
+func TestSSHCheckPageCommand(t *testing.T) {
+	IntegrationSkip(t)
+
+	scenario := sshScenario(t, sshCheckPolicy(), "ssh-checkpage", 2)
+	defer scenario.ShutdownAssertNoPanics(t)
+
+	user1Clients, err := scenario.ListTailscaleClients("user1")
+	requireNoErrListClients(t, err)
+
+	headscale, err := scenario.Headscale()
+	require.NoError(t, err)
+
+	err = scenario.WaitForTailscaleSync()
+	requireNoErrSync(t, err)
+
+	_, err = scenario.ListTailscaleClientsFQDNs()
+	requireNoErrListFQDN(t, err)
+
+	require.Len(t, user1Clients, 2)
+	client, peer := user1Clients[0], user1Clients[1]
+
+	sshResult := doSSHCheck(t, client, peer)
+	authID := findSSHCheckAuthID(t, client)
+
+	pageURL, err := url.Parse(headscale.GetEndpoint() + "/auth/" + authID)
+	require.NoError(t, err)
+
+	body, err := doLoginURL(client.Hostname(), pageURL)
+	require.NoError(t, err)
+
+	runPageCommand(t, headscale, body, "user1")
+
+	select {
+	case result := <-sshResult:
+		require.NoError(t, result.err)
+		require.Contains(
+			t,
+			peer.ContainerID(),
+			strings.ReplaceAll(result.stdout, "\n", ""),
+		)
+	case <-time.After(30 * time.Second):
+		t.Fatal("SSH did not complete after the page's command approved it")
+	}
+}
+
 // TestSSHLocalpart tests that SSH with localpart:*@<domain> works correctly.
 // localpart maps the local-part of each user's OIDC email to an OS user,
 // so user1@headscale.net can SSH as local user "user1".

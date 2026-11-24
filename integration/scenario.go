@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -1376,6 +1377,24 @@ func (s *Scenario) runHeadscaleRegister(userStr string, body string) error {
 	}
 
 	return fmt.Errorf("finding headscale: %w", errNoHeadscaleAvailable)
+}
+
+// pageCommand is the command a login or SSH-check page tells the admin to
+// run, as words, with user in place of the page's placeholder for one.
+func pageCommand(body, user string) ([]string, error) {
+	_, rest, ok := strings.Cut(body, "<code>")
+	if !ok {
+		return nil, errParseAuthPage
+	}
+
+	code, _, ok := strings.Cut(rest, "</code>")
+	if !ok {
+		return nil, errParseAuthPage
+	}
+
+	code = strings.ReplaceAll(html.UnescapeString(code), "USERNAME", user)
+
+	return strings.Fields(code), nil
 }
 
 type LoggingRoundTripper struct {

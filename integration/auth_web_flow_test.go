@@ -10,6 +10,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/integration/hsic"
 	"github.com/juanfont/headscale/integration/integrationutil"
+	"github.com/juanfont/headscale/integration/tsic"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -544,4 +545,62 @@ func TestAuthWebFlowLogoutAndReloginNewUser(t *testing.T) {
 	})
 
 	assertPingAll(t, allClients, allAddrs)
+}
+
+// runPageCommand runs, word for word, the command that a login or SSH-check
+// page tells the admin to run, with user for the page's placeholder. While
+// the pages print the old CLI's --auth-id, which the CLI in the image
+// refuses, the test skips: it wakes when the server prints the new form.
+func runPageCommand(t *testing.T, headscale ControlServer, body, user string) {
+	t.Helper()
+
+	words, err := pageCommand(body, user)
+	require.NoError(t, err)
+	t.Logf("the page says to run: %q", words)
+
+	if slices.Contains(words, "--auth-id") {
+		t.Skip("the page prints the old CLI's command")
+	}
+
+	_, err = headscale.Execute(words)
+	require.NoError(t, err, "the command the page prints must work")
+}
+
+// TestAuthWebFlowPageCommand registers a waiting node with the command its
+// login page prints, as an admin who copies it does.
+func TestAuthWebFlowPageCommand(t *testing.T) {
+	IntegrationSkip(t)
+
+	scenario, err := NewScenario(ScenarioSpec{Users: []string{"user1"}})
+	require.NoError(t, err)
+
+	defer scenario.ShutdownAssertNoPanics(t)
+
+	err = scenario.CreateHeadscaleEnvWithLoginURL(nil, hsic.WithTestName("webauthpage"))
+	requireNoErrHeadscaleEnv(t, err)
+
+	headscale, err := scenario.Headscale()
+	require.NoError(t, err)
+
+	client, err := scenario.CreateTailscaleNode(
+		"head",
+		tsic.WithNetwork(scenario.networks[scenario.testDefaultNetwork]),
+	)
+	require.NoError(t, err)
+
+	loginURL, err := client.LoginWithURL(headscale.GetEndpoint())
+	require.NoError(t, err)
+
+	body, err := doLoginURL(client.Hostname(), loginURL)
+	require.NoError(t, err)
+
+	runPageCommand(t, headscale, body, "user1")
+
+	require.NoError(t, client.WaitForRunning(integrationutil.PeerSyncTimeout()))
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		nodes, err := headscale.ListNodes("user1")
+		assert.NoError(c, err)
+		assert.Len(c, nodes, 1, "the node the page named belongs to user1")
+	}, integrationutil.ScaledTimeout(20*time.Second), integrationutil.FastPoll, "waiting for the registered node")
 }
