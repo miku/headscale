@@ -249,7 +249,7 @@ jobs:
           - TestCLIWithConfigAuthenticationBypass
           - TestAuthKeyLogoutAndReloginSameUser
           - TestAuthKeyLogoutAndReloginNewUser
-          - TestAuthKeyLogoutAndReloginSameUserExpiredKey
+          - TestAuthKeyLogoutAndReloginSameUserRevokedKey
           - TestAuthKeyDeleteKey
           - TestAuthKeyLogoutAndReloginRoutesPreserved
           - TestOIDCAuthenticationPingAll
@@ -281,7 +281,6 @@ jobs:
           - TestNodeCommandValidation
           - TestNodeTagCommand
           - TestNodeRouteCommands
-          - TestNodeBackfillIPsCommand
           - TestNodeUpdateClientCommand
           - TestOAuthClientCommand
           - TestOAuthClientCommandValidation

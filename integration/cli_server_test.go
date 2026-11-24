@@ -1,18 +1,19 @@
 package integration
 
 import (
+	"strings"
 	"testing"
 
-	clientv1 "github.com/juanfont/headscale/gen/client/v1"
+	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // TestServerInfoCommands covers the standalone server/info commands that do not
-// fit the resource CRUD groups: `health`, `version` and
+// fit the resource CRUD groups: `debug health`, `version` and
 // `generate private-key`. They are exercised against a populated server (one
-// user with a node) so `health` reports a real, connected database.
+// user with a node) so `debug health` reports a real, connected database.
 func TestServerInfoCommands(t *testing.T) {
 	IntegrationSkip(t)
 
@@ -20,10 +21,11 @@ func TestServerInfoCommands(t *testing.T) {
 	defer scenario.ShutdownAssertNoPanics(t)
 
 	t.Run("health", func(t *testing.T) {
-		health := assertJSONRoundtrip[*clientv1.HealthResponseBody](t, headscale, []string{
-			"headscale", "health", "--output", "json",
+		health := assertJSONRoundtrip[*clientv0.Health](t, headscale, []string{
+			"headscale", "debug", "health", "--output", "json",
 		})
 		assert.True(t, health.DatabaseConnectivity, "database should be reachable")
+		assert.True(t, health.Healthy, "server should be healthy")
 	})
 
 	t.Run("version", func(t *testing.T) {
@@ -35,12 +37,11 @@ func TestServerInfoCommands(t *testing.T) {
 	})
 
 	t.Run("generate-private-key", func(t *testing.T) {
-		key := assertJSONRoundtrip[map[string]string](t, headscale, []string{
-			"headscale", "generate", "private-key", "--output", "json",
-		})
+		// generate has no --output: it prints the key alone.
+		out, err := headscale.Execute([]string{"headscale", "generate", "private-key"})
+		require.NoError(t, err)
 
-		priv, ok := key["private_key"]
-		require.True(t, ok, "output should contain a private_key field")
+		priv := strings.TrimSpace(out)
 		assert.NotEmpty(t, priv, "generated private key should not be empty")
 		assert.Contains(t, priv, "privkey:", "machine private key should carry the privkey: prefix")
 	})

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	clientv1 "github.com/juanfont/headscale/gen/client/v1"
+	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/integration/hsic"
 	"github.com/juanfont/headscale/integration/integrationutil"
@@ -99,7 +99,7 @@ func TestAuthWebFlowLogoutAndReloginSameUser(t *testing.T) {
 	// Validate initial connection state
 	validateInitialConnection(t, headscale, expectedNodes)
 
-	var listNodes []*clientv1.Node
+	var listNodes []*clientv0.Node
 
 	t.Logf("Validating initial node count after web auth at %s", time.Now().Format(TimestampFormat))
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
@@ -264,7 +264,7 @@ func TestAuthWebFlowReloginExpiredNode(t *testing.T) {
 			targetIP := target.MustIPv4().String()
 
 			_, err := headscale.Execute([]string{
-				"headscale", "nodes", "expire", "--identifier", selfID,
+				"headscale", "nodes", "expire", selfID,
 			})
 			require.NoError(t, err)
 
@@ -432,7 +432,7 @@ func TestAuthWebFlowLogoutAndReloginNewUser(t *testing.T) {
 	// Validate initial connection state
 	validateInitialConnection(t, headscale, expectedNodes)
 
-	var listNodes []*clientv1.Node
+	var listNodes []*clientv0.Node
 
 	t.Logf("Validating initial node count after web auth at %s", time.Now().Format(TimestampFormat))
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
@@ -492,7 +492,7 @@ func TestAuthWebFlowLogoutAndReloginNewUser(t *testing.T) {
 
 	t.Logf("all clients logged back in as user1")
 
-	var user1Nodes []*clientv1.Node
+	var user1Nodes []*clientv0.Node
 
 	t.Logf("Validating user1 node count after relogin at %s", time.Now().Format(TimestampFormat))
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
@@ -514,7 +514,7 @@ func TestAuthWebFlowLogoutAndReloginNewUser(t *testing.T) {
 
 	// Validate that user2's old nodes still exist in database (but are expired/offline)
 	// When CLI registration creates new nodes for user1, user2's old nodes remain
-	var user2Nodes []*clientv1.Node
+	var user2Nodes []*clientv0.Node
 
 	t.Logf("Validating user2 old nodes remain in database after CLI registration to user1 at %s", time.Now().Format(TimestampFormat))
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {

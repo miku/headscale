@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -821,10 +820,8 @@ const sshCheckStderr = "/tmp/ssh-check.stderr"
 func sshCheckAuthIDs(client TailscaleClient) ([]string, error) {
 	stdout, _, err := client.Execute([]string{"cat", sshCheckStderr})
 
-	return sshAuthIDPattern.FindAllString(stdout, -1), err
+	return authIDPattern.FindAllString(stdout, -1), err
 }
-
-var sshAuthIDPattern = regexp.MustCompile(`hskey-authreq-[0-9a-f]{24}`)
 
 // findSSHCheckAuthID polls the stderr of client's SSH check for the auth
 // ID the check's banner names.
@@ -980,8 +977,7 @@ func TestSSHOneUserToOneCheckModeCLI(t *testing.T) {
 	// Approve via CLI
 	_, err = headscale.Execute(
 		[]string{
-			"headscale", "auth", "approve",
-			"--auth-id", authID,
+			"headscale", "auth", "approve", authID,
 		},
 	)
 	require.NoError(t, err)
@@ -1244,8 +1240,7 @@ func TestSSHCheckModeCheckPeriodCLI(t *testing.T) {
 
 	_, err = headscale.Execute(
 		[]string{
-			"headscale", "auth", "approve",
-			"--auth-id", firstAuthID,
+			"headscale", "auth", "approve", firstAuthID,
 		},
 	)
 	require.NoError(t, err)
@@ -1282,8 +1277,7 @@ func TestSSHCheckModeCheckPeriodCLI(t *testing.T) {
 
 	_, err = headscale.Execute(
 		[]string{
-			"headscale", "auth", "approve",
-			"--auth-id", secondAuthID,
+			"headscale", "auth", "approve", secondAuthID,
 		},
 	)
 	require.NoError(t, err)
@@ -1331,8 +1325,7 @@ func TestSSHCheckModeAutoApprove(t *testing.T) {
 
 	_, err = headscale.Execute(
 		[]string{
-			"headscale", "auth", "approve",
-			"--auth-id", firstAuthID,
+			"headscale", "auth", "approve", firstAuthID,
 		},
 	)
 	require.NoError(t, err)
@@ -1415,8 +1408,7 @@ func TestSSHCheckModeSessionLossReDelegates(t *testing.T) {
 	// complete instead of hanging until it times out.
 	_, err = headscale.Execute(
 		[]string{
-			"headscale", "auth", "approve",
-			"--auth-id", secondAuthID,
+			"headscale", "auth", "approve", secondAuthID,
 		},
 	)
 	require.NoError(t, err)
@@ -1464,8 +1456,7 @@ func TestSSHCheckModeNegativeCLI(t *testing.T) {
 	// Reject via CLI
 	_, err = headscale.Execute(
 		[]string{
-			"headscale", "auth", "reject",
-			"--auth-id", authID,
+			"headscale", "auth", "reject", authID, "--force",
 		},
 	)
 	require.NoError(t, err)

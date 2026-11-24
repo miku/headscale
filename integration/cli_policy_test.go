@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/integration/hsic"
@@ -16,8 +17,8 @@ import (
 )
 
 // TestSSHTestsRejectFailingPolicy asserts `headscale policy set` rejects
-// a policy whose sshTests fail, surfaces the engine's "test(s) failed"
-// sentinel, and leaves the stored policy unchanged. The tests name user1's
+// a policy whose sshTests fail, names the failed test, and leaves the
+// stored policy unchanged. The tests name user1's
 // node by its user, so no tagged node is needed.
 func TestSSHTestsRejectFailingPolicy(t *testing.T) {
 	IntegrationSkip(t)
@@ -98,7 +99,7 @@ func TestSSHTestsRejectFailingPolicy(t *testing.T) {
 
 	// Establish the good policy as the live policy.
 	_, err = headscale.Execute([]string{
-		"headscale", "policy", "set", "-f", goodPath,
+		"headscale", "policy", "set", goodPath,
 	})
 	require.NoError(t, err, "setting the good policy must succeed")
 
@@ -111,14 +112,14 @@ func TestSSHTestsRejectFailingPolicy(t *testing.T) {
 		"server should report the good policy after the initial set")
 
 	// Attempt to overwrite with a policy whose sshTests fail. The CLI
-	// must surface the engine's "test(s) failed" sentinel and exit
-	// non-zero.
+	// must name the failed test and exit non-zero.
 	_, err = headscale.Execute([]string{
-		"headscale", "policy", "set", "-f", badPath,
+		"headscale", "policy", "set", badPath,
 	})
 	require.Error(t, err, "setting a policy with failing sshTests must fail")
-	require.ErrorContains(t, err, "test(s) failed",
-		"CLI error must surface the engine's test failure sentinel")
+	require.ErrorContains(t, err, "the policy is not valid.")
+	require.ErrorContains(t, err, "SSH test user2@ -> user1@ as root: expected accept, got deny",
+		"CLI error must name the failed test")
 
 	// The rejected write must not have mutated the stored policy.
 	stdoutAfter, err := headscale.Execute([]string{
@@ -183,7 +184,6 @@ func TestPolicyCommand(t *testing.T) {
 			"headscale",
 			"policy",
 			"set",
-			"-f",
 			policyFilePath,
 		},
 	)
@@ -192,7 +192,7 @@ func TestPolicyCommand(t *testing.T) {
 
 	// Get the current policy and check
 	// if it is the same as the one we set.
-	var output *policyv2.Policy
+	var output clientv0.Policy
 
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		err = executeAndUnmarshal(
@@ -209,8 +209,17 @@ func TestPolicyCommand(t *testing.T) {
 		assert.NoError(c, err)
 	}, integrationutil.ScaledTimeout(10*time.Second), integrationutil.FastPoll, "Waiting for policy get command")
 
-	assert.Len(t, output.TagOwners, 1)
-	assert.Len(t, output.ACLs, 1)
+	assert.Equal(t, clientv0.PolicyModeDatabase, output.Mode)
+	assert.False(t, output.Updated.IsNull(), "a stored policy has its time")
+
+	var pol policyv2.Policy
+	require.NoError(t, json.Unmarshal([]byte(output.Policy), &pol))
+	assert.Len(t, pol.TagOwners, 1)
+	assert.Len(t, pol.ACLs, 1)
+
+	// reload reads the stored policy again.
+	_, err = headscale.Execute([]string{"headscale", "policy", "reload"})
+	require.NoError(t, err)
 }
 
 func TestPolicyBrokenConfigCommand(t *testing.T) {
@@ -270,22 +279,17 @@ func TestPolicyBrokenConfigCommand(t *testing.T) {
 			"headscale",
 			"policy",
 			"set",
-			"-f",
 			policyFilePath,
 		},
 	)
 	require.ErrorContains(t, err, `action="unknown-action" is not supported: invalid ACL action`)
 
 	// The new policy was invalid, the old one should still be in place, which
-	// is none.
-	_, err = headscale.Execute(
-		[]string{
-			"headscale",
-			"policy",
-			"get",
-			"--output",
-			"json",
-		},
-	)
-	assert.ErrorContains(t, err, "acl policy not found")
+	// is none: an empty policy with no time.
+	var output clientv0.Policy
+
+	err = executeAndUnmarshal(headscale, []string{"headscale", "policy", "get", "--output", "json"}, &output)
+	require.NoError(t, err)
+	assert.Empty(t, output.Policy)
+	assert.True(t, output.Updated.IsNull())
 }
