@@ -561,6 +561,18 @@ func TestMain(m *testing.M) {
 		os.Exit(hold())
 	}
 
+	// A check of a property here runs CLI processes against a server: the
+	// default run makes a few, and the soak gives the count itself.
+	flag.Parse()
+
+	given := false
+
+	flag.Visit(func(f *flag.Flag) { given = given || f.Name == "rapid.checks" })
+
+	if n, ok := defaultChecks(given, os.LookupEnv); ok {
+		_ = flag.Set("rapid.checks", n)
+	}
+
 	code := m.Run()
 
 	if code == 0 && flag.Lookup("test.run").Value.String() == "" &&
@@ -576,6 +588,17 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(code)
+}
+
+// defaultChecks is the number of checks a property of this package makes
+// when the run gives none: Rapid reads RAPID_CHECKS as the default of
+// -rapid.checks, and the flag over it, so either one, 0 included, is kept.
+func defaultChecks(flagGiven bool, env func(string) (string, bool)) (string, bool) {
+	if _, ok := env("RAPID_CHECKS"); ok || flagGiven {
+		return "", false
+	}
+
+	return "10", true
 }
 
 // untested lists each example that no case runs with exit 0, and each
