@@ -2,6 +2,7 @@ package integration
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -292,4 +293,137 @@ func TestPolicyBrokenConfigCommand(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, output.Policy)
 	assert.True(t, output.Updated.IsNull())
+}
+
+// TestPolicyFileModeCommand covers the policy commands when the policy is a
+// file: set is refused and names the file, a dry run still checks, get names
+// the file, and reload reads it again.
+func TestPolicyFileModeCommand(t *testing.T) {
+	IntegrationSkip(t)
+
+	scenario, err := NewScenario(ScenarioSpec{NodesPerUser: 1, Users: []string{"user1"}})
+	require.NoError(t, err)
+
+	defer scenario.ShutdownAssertNoPanics(t)
+
+	pol := allowAllWithTagOwners("user1", "tag:file")
+
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{},
+		hsic.WithTestName("cli-policyfile"),
+		hsic.WithACLPolicy(pol),
+		hsic.WithPolicyMode(types.PolicyModeFile),
+	)
+	require.NoError(t, err)
+
+	headscale, err := scenario.Headscale()
+	require.NoError(t, err)
+
+	const path = "/etc/headscale/acl.hujson"
+
+	_, err = headscale.Execute([]string{"headscale", "policy", "set", path})
+	require.ErrorContains(t, err, "the policy is read from "+path+". Edit that file.")
+
+	out, err := headscale.Execute([]string{"headscale", "policy", "set", path, "--dry-run"})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Nothing was changed.")
+
+	var got clientv0.Policy
+
+	err = executeAndUnmarshal(headscale, []string{"headscale", "policy", "get", "--output", "json"}, &got)
+	require.NoError(t, err)
+	assert.Equal(t, clientv0.PolicyModeFile, got.Mode)
+	assert.Equal(t, path, got.Path)
+
+	var stored policyv2.Policy
+	require.NoError(t, json.Unmarshal([]byte(got.Policy), &stored))
+	assert.Contains(t, stored.TagOwners, policyv2.Tag("tag:file"))
+
+	// reload reads the file again: a change to it is in force after.
+	changed, err := json.Marshal(allowAllWithTagOwners("user1", "tag:file", "tag:reloaded"))
+	require.NoError(t, err)
+	require.NoError(t, headscale.WriteFile(path, changed))
+
+	out, err = headscale.Execute([]string{"headscale", "policy", "reload"})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Policy reloaded from "+path+".")
+
+	out, err = headscale.Execute([]string{"headscale", "policy", "get"})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(changed), out, "the server holds the file as it is now")
+
+	_, err = headscale.Execute([]string{"headscale", "auth", "keys", "create", "tag:reloaded"})
+	require.NoError(t, err, "a tag only the reloaded file names is in force")
+}
+
+// TestPolicyBypassCommand covers the database bypass: it refuses a running
+// server, and with the server stopped it stores a policy that the server
+// then starts with.
+func TestPolicyBypassCommand(t *testing.T) {
+	IntegrationSkip(t)
+
+	scenario, err := NewScenario(ScenarioSpec{Users: []string{"user1"}})
+	require.NoError(t, err)
+
+	defer scenario.ShutdownAssertNoPanics(t)
+
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{},
+		hsic.WithTestName("cli-policybypass"),
+		hsic.WithPolicyMode(types.PolicyModeDB),
+	)
+	require.NoError(t, err)
+
+	headscale, err := scenario.Headscale()
+	require.NoError(t, err)
+
+	const (
+		bypass = "--bypass-server-and-access-database-directly"
+		path   = "/etc/headscale/bypass.json"
+	)
+
+	pBytes, err := json.Marshal(allowAllWithTagOwners("user1", "tag:bypass"))
+	require.NoError(t, err)
+	require.NoError(t, headscale.WriteFile(path, pBytes))
+
+	_, err = headscale.Execute([]string{"headscale", "policy", "get", bypass, "--force"})
+	require.ErrorContains(t, err, "a server is running")
+
+	hs, ok := headscale.(*hsic.HeadscaleInContainer)
+	require.True(t, ok)
+	require.NoError(t, hs.SendInterrupt())
+
+	// The container lives on for a while after serve exits; the bypass must
+	// do its work in that time.
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		_, err := hs.PID()
+		assert.ErrorIs(c, err, os.ErrNotExist)
+	}, integrationutil.ScaledTimeout(10*time.Second), integrationutil.FastPoll, "waiting for serve to stop")
+
+	before, err := headscale.Execute([]string{"headscale", "policy", "get", bypass, "--force"})
+	require.NoError(t, err)
+
+	out, err := headscale.Execute([]string{"headscale", "policy", "set", path, bypass, "--dry-run", "--force"})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Nothing was changed.")
+
+	after, err := headscale.Execute([]string{"headscale", "policy", "get", bypass, "--force"})
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a dry run stores nothing")
+	require.NotContains(t, after, "tag:bypass")
+
+	_, err = headscale.Execute([]string{"headscale", "policy", "set", path, bypass, "--force"})
+	require.NoError(t, err)
+
+	out, err = headscale.Execute([]string{"headscale", "policy", "get", bypass, "--force"})
+	require.NoError(t, err)
+	require.JSONEq(t, string(pBytes), out)
+
+	require.NoError(t, headscale.Restart())
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		out, err := headscale.Execute([]string{"headscale", "policy", "get"})
+		assert.NoError(c, err)
+		assert.JSONEq(c, string(pBytes), out)
+	}, integrationutil.ScaledTimeout(30*time.Second), integrationutil.SlowPoll, "the server starts with the policy the bypass stored")
 }
