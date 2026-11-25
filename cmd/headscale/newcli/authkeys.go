@@ -54,6 +54,7 @@ var authKeyColumns = table.Columns[clientv0.AuthKey]{
 		Default: true,
 		Help:    "Whether a node that joins is removed some time after it disconnects",
 	},
+	//nolint:goconst // a column is named as its field
 	{
 		Name:    "expiry",
 		Field:   "expiry",
