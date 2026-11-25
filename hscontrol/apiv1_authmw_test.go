@@ -149,3 +149,30 @@ func TestAPIV1Unauthorized401(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &problem), "401 body must be JSON: %s", body)
 	assert.NotContains(t, problem, "users")
 }
+
+// TestAPIV1Deprecated reads the operations from the document the router
+// serves, so an operation added later is held without a list to update.
+func TestAPIV1Deprecated(t *testing.T) {
+	app := createTestApp(t)
+	handler := app.HTTPHandler()
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/openapi.json", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var doc struct {
+		Paths map[string]map[string]struct {
+			OperationID string `json:"operationId"`
+			Deprecated  bool   `json:"deprecated"`
+		} `json:"paths"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+	require.NotEmpty(t, doc.Paths)
+
+	for path, item := range doc.Paths {
+		for method, op := range item {
+			assert.Truef(t, op.Deprecated, "%s %s (%s) is not marked deprecated", method, path, op.OperationID)
+		}
+	}
+}

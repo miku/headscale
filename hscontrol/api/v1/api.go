@@ -35,7 +35,8 @@ type Backend struct {
 // bypass it via WithLocalTrust.
 func NewAPI(router chi.Router, backend Backend) huma.API {
 	config := huma.DefaultConfig("Headscale API", "v1")
-	config.Info.Description = "Headscale control server API."
+	config.Info.Description = "Headscale's legacy API. It is deprecated and frozen, and Headscale 0.33 removes it: " +
+		"use /api/headscale/v0, which the migration guide maps each call to: " + MigrationGuide
 
 	// Version the OpenAPI/docs routes under /api/v1 so a future v2 owns its own.
 	// These register as plain mux routes, not operations, so they never appear
@@ -49,6 +50,19 @@ func NewAPI(router chi.Router, backend Backend) huma.API {
 	// Drop the default schema-link create hook: it injects a "$schema" property
 	// and Link header into every response, which the v1 contract omits.
 	config.CreateHooks = nil
+
+	// Frozen, and removed in 0.33: the docs page and a generated client show
+	// the mark on each operation, and oapi-codegen puts the reason in its
+	// Deprecated comment.
+	config.OnAddOperation = append(config.OnAddOperation, func(_ *huma.OpenAPI, op *huma.Operation) {
+		op.Deprecated = true
+
+		if op.Extensions == nil {
+			op.Extensions = map[string]any{}
+		}
+
+		op.Extensions["x-deprecated-reason"] = "Headscale 0.33 removes /api/v1; use /api/headscale/v0, see " + MigrationGuide
+	})
 
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"bearer": {
@@ -67,6 +81,10 @@ func NewAPI(router chi.Router, backend Backend) huma.API {
 
 	return api
 }
+
+// MigrationGuide is the page that takes each call of the legacy API to its
+// form in /api/headscale/v0.
+const MigrationGuide = "https://headscale.net/stable/ref/api/#migrate-from-apiv1"
 
 // bearerAuth is the security requirement applied to every operation: all
 // /api/v1 routes require an API key.

@@ -121,6 +121,12 @@ linters:
       - path: _test\.go
         linters:
           - dupword
+      # Every operation of /api/v1 is deprecated; v1's own tests call it on
+      # purpose until 0.33 removes it. Any other caller is warned.
+      - path: ^(hscontrol/apiv1_(client|socket)_test\.go|integration/api_auth_test\.go)$
+        linters:
+          - staticcheck
+        text: "SA1019: .*/gen/client/v1\\."
     paths:
       - third_party$
       - builtin$
