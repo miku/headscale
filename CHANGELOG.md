@@ -10,7 +10,7 @@ The `headscale` command line has a new structure. The target of a command is now
 
 The old command names and flags are removed. There is no deprecation period. Update your scripts before you upgrade.
 
-The full reference is generated from the code: [Command line reference](https://headscale.net/stable/ref/cli/), and `man headscale`. The new API and the end of `/api/v1` have their own entry in this release.
+The full reference is generated from the code: [Command line reference](https://headscale.net/stable/ref/cli/), and `man headscale`. The new API and the end of `/api/v1` have [their own entry](#apiv1-is-deprecated-and-removed-in-033) in this release.
 
 **Before you upgrade**
 
@@ -646,6 +646,19 @@ grpc-gateway stack behind it is gone, and the `headscale` CLI now talks to the
 HTTP API directly.
 
 [#3324](https://github.com/juanfont/headscale/pull/3324)
+
+### `/api/v1` is deprecated, and removed in 0.33
+
+Headscale's own API is now `/api/headscale/v0`, which the CLI uses. The legacy
+API at `/api/v1` is frozen: it keeps working in 0.30, 0.31 and 0.32, gets no
+new operation and no new field, and is removed in 0.33. Its OpenAPI document
+marks every operation `deprecated`; every answer under `/api/v1` carries the
+`Deprecation` and `Link` headers; the server logs a warning the first
+time a client calls it after each start. The
+[migration guide](https://headscale.net/stable/ref/api/#migrate-from-apiv1)
+takes each call to its v0 form.
+
+[#3364](https://github.com/juanfont/headscale/issues/3364)
 
 ### OAuth clients and scopes for the v2 API
 
