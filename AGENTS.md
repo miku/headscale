@@ -62,7 +62,7 @@ zizmor, `golangci-lint --new-from-rev=HEAD~1`, vendor hash). Never skip them
   `grep AsStruct hscontrol/api` must come back empty.
 
 - **Line length 88 in the new packages only.** `golines` wraps
-  `cmd/headscale/newcli/`, `cmdline/`, `client/`, `hscontrol/api/headscale/v0/`
+  `cmd/headscale/cli/`, `cmdline/`, `client/`, `hscontrol/api/headscale/v0/`
   and `hscontrol/offline/` (the `path-except` rule in `.golangci.yaml`); the
   rest of the tree has no limit. `make fmt` and the hook keep that scope;
   `golangci-lint fmt` ignores it and rewraps old files. A `//nolint` goes on

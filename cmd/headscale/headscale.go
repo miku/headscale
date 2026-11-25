@@ -8,8 +8,8 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/juanfont/headscale/cmd/headscale/newcli"
-	"github.com/juanfont/headscale/cmd/headscale/newcli/command"
+	"github.com/juanfont/headscale/cmd/headscale/cli"
+	"github.com/juanfont/headscale/cmd/headscale/cli/command"
 	"github.com/rs/zerolog"
 )
 
@@ -20,7 +20,7 @@ func main() {
 	env := command.OSEnv()
 	env.Releases = releases("https://api.github.com/repos/juanfont/headscale/tags?per_page=100")
 
-	os.Exit(command.Run(newcli.Tree(), os.Args[1:], env))
+	os.Exit(command.Run(cli.Tree(), os.Args[1:], env))
 }
 
 var errReleases = errors.New("listing the releases")
