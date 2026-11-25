@@ -54,8 +54,6 @@ func init() {
 	approveRoutesCmd.Flags().StringSliceP("routes", "r", []string{}, `List of routes that will be approved (comma-separated, e.g. "10.0.0.0/8,192.168.0.0/24" or empty string to remove all approved routes)`)
 	nodeCmd.AddCommand(approveRoutesCmd)
 
-	nodeCmd.AddCommand(backfillNodeIPsCmd)
-
 	updateClientCmd.Flags().Uint64P("identifier", "i", 0, "Node identifier (ID)")
 	mustMarkRequired(updateClientCmd, "identifier")
 	nodeCmd.AddCommand(updateClientCmd)
@@ -341,45 +339,6 @@ var deleteNodeCmd = &cobra.Command{
 			"Node deleted",
 		)
 	}),
-}
-
-var backfillNodeIPsCmd = &cobra.Command{
-	Use:   "backfillips",
-	Short: "Backfill IPs missing from nodes",
-	Long: `
-Backfill IPs can be used to add/remove IPs from nodes
-based on the current configuration of Headscale.
-
-If there are nodes that does not have IPv4 or IPv6
-even if prefixes for both are configured in the config,
-this command can be used to assign IPs of the sort to
-all nodes that are missing.
-
-If you remove IPv4 or IPv6 prefixes from the config,
-it can be run to remove the IPs that should no longer
-be assigned to nodes.`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if !confirmAction(cmd, "Are you sure that you want to assign/remove IPs to/from nodes?") {
-			return nil
-		}
-
-		return withClient(func(ctx context.Context, client *clientv1.ClientWithResponses) error {
-			confirmed := true
-
-			resp, err := client.BackfillNodeIPsWithResponse(ctx, &clientv1.BackfillNodeIPsParams{
-				Confirmed: &confirmed,
-			})
-			if err != nil {
-				return fmt.Errorf("backfilling IPs: %w", err)
-			}
-
-			if resp.StatusCode() != http.StatusOK {
-				return apiError(resp.StatusCode(), resp.ApplicationproblemJSONDefault)
-			}
-
-			return printOutput(cmd, resp.JSON200, "Node IPs backfilled successfully")
-		})
-	},
 }
 
 func nodesToPtables(nodes []clientv1.Node) (pterm.TableData, error) {
