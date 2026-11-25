@@ -5,25 +5,25 @@ interface](integration/web-ui.md), [remote control Headscale](#remote-control) o
 integration and tooling.
 
 The API requires a valid API key before use. To create an API key, log into your Headscale server and generate
-one with the default expiration of 90 days:
+one:
 
 ```shell
-headscale apikeys create
+headscale api keys create
 ```
 
 Copy the output of the command and save it for later. Please note that you can not retrieve an API key again. If the API
-key is lost, expire the old one, and create a new one.
+key is lost, delete the old one, and create a new one.
 
 To list the API keys currently associated with the server:
 
 ```shell
-headscale apikeys list
+headscale api keys list
 ```
 
-and to expire an API key:
+and to delete an API key, which stops it working at once:
 
 ```shell
-headscale apikeys expire --prefix <PREFIX>
+headscale api keys delete <PREFIX>
 ```
 
 ## REST API
@@ -76,7 +76,7 @@ Each tag must exist in the policy's `tagOwners`, or the create fails. The secret
 is shown once:
 
 ```shell
-headscale oauth-clients create --scope auth_keys --tag tag:ci
+headscale api oauth-clients create auth_keys --tags tag:ci
 ```
 
 Scopes apply to the whole tailnet, as in Tailscale: an `auth_keys` token can read
@@ -224,7 +224,8 @@ Headscale with no extra setup.
 
 ### Troubleshooting
 
-- Make sure you have the _same_ Headscale version on your server and workstation.
+- Make sure you have the _same_ Headscale version on your server and workstation: the CLI refuses a server of
+  another major or minor version.
 - Verify that your TLS certificate is valid and trusted.
 - If you don't have access to a trusted certificate (e.g. from Let's Encrypt), either:
     - Add your self-signed certificate to the trust store of your OS _or_
