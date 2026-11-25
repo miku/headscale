@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -1330,4 +1331,470 @@ var (
 		},
 		wrong,
 	)
+}
+
+// removedRoots are the first words of 0.29's commands and their aliases
+// that the tree does not have. Elsewhere a word after the program may be
+// prose ("the headscale server"), so at the root only these, and flags,
+// count.
+var removedRoots = []string{
+	"apikey",
+	"apikeys",
+	"authkey",
+	"configtest",
+	"dumpConfig",
+	"gen",
+	"health",
+	"help",
+	"mockoidc",
+	"node",
+	"oauth",
+	"oauth-client",
+	"oauth-clients",
+	"oauthclient",
+	"oauthclients",
+	"pre",
+	"preauthkey",
+	"preauthkeys",
+	"user",
+}
+
+// treeSkip are the paths a walk of the repository does not read: what is
+// not ours or not text, the tree's own source and fixtures, whose lines
+// are held by their own tests and name old commands on purpose, and the
+// changelog, whose "before" lines name them too.
+var treeSkip = []string{
+	"cmd/headscale/cli",
+	"gen",
+	"vendor",
+	"node_modules",
+	"control_logs",
+	"result",
+	"testdata",
+	"CHANGELOG.md",
+	"docs/ref/cli.md",
+	"docs/ref/headscale.1",
+}
+
+// treeText is a file whose text can hold a command line.
+func treeText(name string) bool {
+	switch filepath.Ext(name) {
+	case ".md",
+		".go",
+		".nix",
+		".yml",
+		".yaml",
+		".sh",
+		".service",
+		".toml",
+		".txt",
+		".hujson",
+		".json":
+		return true
+	}
+
+	return strings.HasPrefix(name, "Dockerfile") ||
+		slices.Contains([]string{"Makefile", "postinst", "postrm", "prerm"}, name)
+}
+
+// programAt finds the program where a command starts: at the start of a
+// span, after a space, the slash of a path, an opening quote or
+// parenthesis.
+var programAt = regexp.MustCompile(`headscale["']?[ \t]+`)
+
+// continued is the end of a shell line that goes on in the next.
+var continued = regexp.MustCompile(`\\\r?\n[ \t]*`)
+
+// execArray is a command as a list of quoted words, as a Compose healthcheck,
+// a Dockerfile's exec form or a JSON array writes it.
+var execArray = regexp.MustCompile(
+	`\[\s*"(?:[^"\\]|\\.)*"(?:\s*,\s*"(?:[^"\\]|\\.)*")+\s*\]`,
+)
+
+// codeSpan is the text between two backticks on a line.
+var codeSpan = regexp.MustCompile("`[^`]*`")
+
+// commandSpans are the parts of a file's text that hold code: in Markdown
+// a fenced block and a code span, in Go a code span and a string literal,
+// elsewhere every line but a comment, whose code spans count. Prose names
+// the program too ("the headscale server"), so it is left out.
+func commandSpans(name, text string) []string {
+	var out []string
+
+	fenced := false
+
+	// A shell line continued with a backslash is one line.
+	if filepath.Ext(name) != ".go" {
+		text = continued.ReplaceAllString(text, " ")
+	}
+
+	for line := range strings.Lines(text) {
+		trimmed := strings.TrimSpace(line)
+		spans := codeSpan.FindAllString(line, -1)
+
+		switch ext := filepath.Ext(name); {
+		case ext == ".md" && strings.HasPrefix(trimmed, "```"):
+			fenced = !fenced
+		case ext == ".md" && fenced:
+			out = append(out, line)
+		case ext == ".go":
+			for _, q := range regexp.MustCompile(`"(?:[^"\\]|\\.)*"`).FindAllString(line, -1) {
+				spans = append(spans, strings.ReplaceAll(q, `\"`, `'`))
+			}
+
+			out = append(out, spans...)
+		case ext == ".md",
+			strings.HasPrefix(trimmed, "#"),
+			strings.HasPrefix(trimmed, "//"):
+			out = append(out, spans...)
+		default:
+			out = append(out, line)
+		}
+	}
+
+	return out
+}
+
+// commandLines are the words after the program in each span of a file
+// that runs it, up to where the shell or the quote it stands in ends the
+// command. A word in quotes is one word.
+func commandLines(name, text string) [][]string {
+	var out [][]string
+
+	for _, span := range commandSpans(name, text) {
+		span = strings.Trim(span, "`")
+
+		// The suite's []string calls are the walk's, in Go.
+		for _, arr := range execArray.FindAllString(span, -1) {
+			var words []string
+			if filepath.Ext(name) == ".go" ||
+				json.Unmarshal([]byte(arr), &words) != nil {
+				continue
+			}
+
+			// The program is the executable: the first word, or after CMD.
+			at := slices.IndexFunc(
+				words,
+				func(w string) bool { return path.Base(w) == "headscale" },
+			)
+			if (at == 0 || at == 1 && words[0] == "CMD") && at+1 < len(words) {
+				out = append(out, words[at+1:])
+			}
+		}
+
+		// Each match is judged by the character before it, not by a match
+		// before it: in docker exec headscale headscale, the container's
+		// name ends where the program begins.
+		for _, m := range programAt.FindAllStringIndex(span, -1) {
+			p := m[0]
+			if p > 0 && !strings.ContainsRune(" \t\n/(\"'", rune(span[p-1])) {
+				continue
+			}
+
+			// A URL or a mount (host:path) ends with a name, not the program,
+			// and after a flag the word is its value: --name headscale.
+			start := strings.LastIndexAny(span[:p], " \t\"'(") + 1
+			if tok := span[start:p]; strings.Contains(tok, ":") {
+				continue
+			}
+
+			if before := strings.Fields(
+				span[:start],
+			); len(before) > 0 &&
+				strings.HasPrefix(before[len(before)-1], "-") {
+				continue
+			}
+
+			rest := span[m[1]:]
+			if p > 0 && (span[p-1] == '"' || span[p-1] == '\'') {
+				open := span[p-1]
+				if end := strings.IndexByte(rest, open); end >= 0 {
+					rest = rest[:end]
+				}
+			}
+
+			if words := shellWords(rest); len(words) > 0 && words[0] != "-" {
+				out = append(out, words)
+			}
+		}
+	}
+
+	return out
+}
+
+// shellWords splits a shell line into words up to its first operator,
+// redirect or comment, without quotes. A trailing full stop or comma is
+// prose.
+func shellWords(s string) []string {
+	var (
+		out   []string
+		word  strings.Builder
+		quote rune
+		in    bool
+	)
+
+	end := func() {
+		if in {
+			out = append(out, strings.TrimRight(word.String(), ".,:"))
+		}
+
+		word.Reset()
+
+		in = false
+	}
+
+	for i, r := range s {
+		switch {
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote != 0:
+			word.WriteRune(r)
+		case (r == '"' || r == '\'') && !strings.ContainsRune(s[i+1:], r):
+			end()
+
+			return out
+		case r == '"' || r == '\'':
+			quote, in = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			end()
+		case strings.ContainsRune("|;&)`\\", r),
+			r == '#' && !in,
+			r == '>' && !strings.HasPrefix(word.String(), "<"):
+			end()
+
+			return out
+		default:
+			word.WriteRune(r)
+
+			in = true
+		}
+	}
+
+	end()
+
+	return out
+}
+
+// TestCommandLinesInTheTree fails when a command line in the repository
+// names a command or flag that the tree does not have: the docs, the nix
+// module and test kit, the workflows and actions, the Dockerfiles, the
+// packaging, and the texts and comments of the Go code. A line is read as
+// a shell reads it, up to its quote or code span, with its backslash
+// continuations joined; a command as a list of quoted words (Compose, a
+// Dockerfile's exec form, JSON) is read too. Values are not read, so
+// placeholders pass. It needs the whole checkout, which the nix checks do
+// not give it.
+//
+// It cannot read: a Go argv of separate literals with no "headscale" word,
+// such as exec.Command(bin, "users", "list") (the walk reads the suite's);
+// an argv built at run time; a YAML or nix list with one word an item;
+// prose outside a code span. At the root it reports only a flag or one of
+// 0.29's first words, so a mistyped new command there passes. The floor of
+// treeForms counts the lines a file yields, not the form each came from.
+func TestCommandLinesInTheTree(t *testing.T) {
+	t.Parallel()
+
+	root, err := os.OpenRoot(filepath.Join("..", "..", ".."))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+
+	// The nix checks build from a source filtered to the Go files and a few
+	// pages: no flake.nix. The test-cli job runs this on the whole tree.
+	_, err = root.Stat("flake.nix")
+	if err != nil {
+		t.Skip(
+			"a filtered source (the nix checks): the test-cli job reads the whole checkout",
+		)
+	}
+
+	tree := Tree()
+
+	var wrong []string
+
+	read := map[string]int{}
+
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if slices.Contains(treeSkip, rel) ||
+			slices.Contains(treeSkip, d.Name()) && d.IsDir() ||
+			d.IsDir() && strings.HasPrefix(d.Name(), ".") && rel != "." &&
+				d.Name() != ".github" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+
+			return nil
+		}
+
+		if d.IsDir() || !treeText(d.Name()) {
+			return nil
+		}
+
+		b, err := root.ReadFile(rel)
+		if err != nil {
+			return err
+		}
+
+		for _, argv := range commandLines(d.Name(), string(b)) {
+			if len(argv) == 0 {
+				continue
+			}
+
+			read[rel]++
+
+			path, word := tree.Unknown(argv)
+
+			switch {
+			case word == "":
+				continue
+			case path == "" && !strings.HasPrefix(word, "-") && !slices.Contains(removedRoots, word):
+				continue // prose, such as "the headscale server"
+			case len(argv) == 1 && (word == "node" || word == "user"):
+				continue // a noun: "the headscale user"
+			}
+
+			wrong = append(
+				wrong,
+				fmt.Sprintf(
+					"%s: headscale %s (%q)",
+					rel,
+					strings.Join(argv, " "),
+					word,
+				),
+			)
+		}
+
+		return nil
+	})
+	require.NoError(t, err)
+
+	slices.Sort(wrong)
+	require.Empty(
+		t,
+		slices.Compact(wrong),
+		"these lines name a command or flag that headscale does not have",
+	)
+
+	for file, form := range treeForms {
+		require.Positive(
+			t,
+			read[file],
+			"the walk read no command line in %s (%s): it lost a form, or the file moved",
+			file,
+			form,
+		)
+	}
+}
+
+// treeForms are files with a form of command line each, which the walk
+// must find at least one line in, so a form it stops reading fails it.
+var treeForms = map[string]string{
+	"docs/ref/routes.md":                      "a fenced Markdown block",
+	"docs/ref/tags.md":                        "a Markdown code span",
+	"docs/setup/install/container.md":         "a Compose exec array",
+	"nix/testkit.nix":                         "shell in a nix string",
+	".github/actions/headscale-up/action.yml": "a YAML run block, in $( )",
+	"Dockerfile.integration-ci":               "a Dockerfile RUN",
+	"packaging/systemd/headscale.service":     "a path to the program",
+	"hscontrol/handlers.go":                   "a Go string",
+	"hscontrol/types/node.go":                 "a Go format string",
+}
+
+func TestCommandLines(t *testing.T) {
+	t.Parallel()
+
+	got := commandLines("x.sh", "run `headscale nodes list -o json` now\n"+
+		`  KEY=$(./result/bin/headscale auth keys create "$user" --reusable | tr -d x)`+"\n"+
+		`succeed("headscale nodes list")`+"\n"+
+		"$ headscale users create dave --display-name 'Dave D' # a comment\n"+
+		"headscale debug health >/dev/null 2>&1\n"+
+		"tailscale up --login-server http://headscale --auth-key KEY\n"+
+		"# the headscale server, and `headscale serve`\n"+
+		"Description=headscale coordination\n")
+	require.Equal(t, [][]string{
+		{"auth", "keys", "create", "$user", "--reusable"},
+		{"nodes", "list"},
+		{"users", "create", "dave", "--display-name", "Dave D"},
+		{"debug", "health"},
+		{"serve"},
+	}, got, "a code span of a shell line is read twice, as the line and as the span")
+
+	require.Equal(
+		t,
+		[][]string{{"nodes", "set", "%d", "--name", "<name>"}, {"auth", "approve"}},
+		commandLines(
+			"x.go",
+			"// prose: headscale node ID\n"+`fix := fmt.Sprintf("headscale nodes set %d --name <name>", id)`+"\n"+`"headscale auth approve "+id`+"\n",
+		),
+	)
+	require.Equal(
+		t,
+		[][]string{{"users", "list"}, {"nodes", "list"}},
+		commandLines(
+			"x.md",
+			"the headscale user\n```shell\nheadscale users list\n```\nrun `headscale nodes list`.\n",
+		),
+	)
+
+	for _, tt := range []struct{ name, file, text string }{
+		{"a continued shell line", "x.md", "```shell\nheadscale nodes list \\\n  --identifier 12\n```\n"},
+		{"a Compose exec array", "x.yaml", `test: ["CMD", "headscale", "health"]` + "\n"},
+		{"a Dockerfile exec form", "Dockerfile", `CMD ["/usr/bin/headscale", "configtest"]` + "\n"},
+		{"a RUN with &&", "Dockerfile", "RUN true && headscale nodes rename 1 x\n"},
+		{"a Markdown table cell", "x.md", "| `headscale preauthkeys list` | old |\n"},
+		{"a YAML run block in $( )", "x.yml", "run: K=$(./result/bin/headscale apikeys create)\n"},
+		{"a nix string", "x.nix", `succeed("headscale policy set -f ${p}")` + "\n"},
+		{"a Go string", "x.go", `fix := fmt.Sprintf("headscale nodes expire --identifier %d", id)` + "\n"},
+		{"a quoted executable", "x.sh", `"./result/bin/headscale" health` + "\n"},
+		{"a root flag", "Dockerfile", "RUN headscale --versio\n"},
+		{"docker exec into a container named headscale", "x.md", "```shell\ndocker exec -it headscale \\\n  headscale users destroy -n alice\n```\n"},
+		{"docker exec without flags", "x.md", "```shell\ndocker exec headscale headscale preauthkeys list\n```\n"},
+	} {
+		var found bool
+
+		for _, argv := range commandLines(tt.file, tt.text) {
+			if _, word := Tree().Unknown(argv); word != "" {
+				found = true
+			}
+		}
+
+		require.True(t, found, "%s: the stale line is not seen", tt.name)
+	}
+
+	// Not a call of the program: its name as a flag's value, or a word of
+	// another program's array.
+	for _, text := range []string{
+		"docker run --name headscale --detach img serve\n",
+		`RUN ["printf", "%s\n", "headscale", "health"]` + "\n",
+	} {
+		for _, argv := range commandLines("Dockerfile", text) {
+			_, word := Tree().Unknown(argv)
+			require.Empty(t, word, "%q is read as a command: %q", text, argv)
+		}
+	}
+
+	tree := Tree()
+	for _, tt := range []struct {
+		argv       []string
+		path, word string
+	}{
+		{argv: []string{"nodes", "set", "<id>", "--name", "<name>"}},
+		{argv: []string{"auth", "register", "<auth-id>", "<user>"}},
+		{argv: []string{"auth", "register", "--auth-id", "<id>"}, path: "auth register", word: "--auth-id"},
+		{argv: []string{"nodes", "rename", "12"}, path: "nodes", word: "rename"},
+		{argv: []string{"preauthkeys", "list"}, word: "preauthkeys"},
+		{argv: []string{"auth", "keys", "create", "tag:a", "-e", "<DURATION>", "--tags", "x"}, path: "auth keys create", word: "--tags"},
+	} {
+		path, word := tree.Unknown(tt.argv)
+		require.Equal(
+			t,
+			[2]string{tt.path, tt.word},
+			[2]string{path, word},
+			"%q",
+			tt.argv,
+		)
+	}
 }
