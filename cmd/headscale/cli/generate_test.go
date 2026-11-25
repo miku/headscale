@@ -273,9 +273,9 @@ func TestGenerateConfigCommand(t *testing.T) {
 		}
 	})
 	serveConfig(t, filepath.Join(dir, "failing.sock"), func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/problem+json")
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"status":500,"title":"Internal Server Error","detail":"rendering configuration"}`))
+		_, _ = w.Write([]byte(`{"code":2,"message":"rendering configuration","details":[]}`))
 	})
 
 	socket := func(name string) string {

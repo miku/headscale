@@ -111,7 +111,7 @@ func printRunningConfig(cmd *cobra.Command, docs bool) error {
 		}
 
 		if resp.StatusCode() != http.StatusOK {
-			return apiError(resp.StatusCode(), resp.ApplicationproblemJSONDefault)
+			return apiError(resp.StatusCode(), resp.JSONDefault)
 		}
 
 		_, err = cmd.OutOrStdout().Write(resp.Body)
