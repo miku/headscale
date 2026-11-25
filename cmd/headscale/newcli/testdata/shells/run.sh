@@ -20,7 +20,7 @@ if [[ -z ${BASH_COMPLETION_SH:-} ]]; then
   exit 2
 fi
 
-(cd "$root" && CGO_ENABLED=0 go build -tags newcli -o "$work/bin/headscale" ./cmd/headscale)
+(cd "$root" && CGO_ENABLED=0 go build -o "$work/bin/headscale" ./cmd/headscale)
 (cd "$root" && CGO_ENABLED=0 go build -o "$work/ptyrun" ./cmd/headscale/newcli/testdata/shells/ptyrun)
 # The job runs on Linux and macOS; each checks that the other's driver builds.
 for os in linux darwin; do

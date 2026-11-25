@@ -1,7 +1,5 @@
 // Package newcli is the command tree of the headscale CLI: one spec per
-// command, run by the builder in package command. It replaces the cobra
-// CLI in cmd/headscale/cli, and is built with the build tag newcli until
-// it does.
+// command, run by the builder in package command.
 package newcli
 
 import (
