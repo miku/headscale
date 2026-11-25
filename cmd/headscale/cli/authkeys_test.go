@@ -45,7 +45,7 @@ func keyring(tb testing.TB, f *fixture) {
 		{ID: 3, Identifier: "zz91aa", UserID: user(3), Expiration: at(5 * day), CreatedAt: at(-2 * day), Revoked: at(-day)},
 		{ID: 5, Identifier: "kk20bb", UserID: user(4), Reusable: true, Expiration: at(-3 * day), CreatedAt: at(-33 * day)},
 		{ID: 6, Identifier: "mm77cc", UserID: user(4), Used: true, Expiration: at(2 * day), CreatedAt: at(-5 * day)},
-		{ID: 7, Identifier: "ab12cd", UserID: user(3), Reusable: true, Expiration: at(23 * time.Hour), CreatedAt: at(-time.Hour)},
+		{ID: 7, Identifier: "ab12cd345678", UserID: user(3), Reusable: true, Expiration: at(23 * time.Hour), CreatedAt: at(-time.Hour)},
 		{ID: 9, Identifier: "ef34gh", Tags: []string{"tag:ci"}, Ephemeral: true, Expiration: at(6 * day), CreatedAt: at(-2 * day), Description: "CI runners"},
 	} {
 		k.Kind = types.CredentialPreAuthKey
@@ -79,16 +79,16 @@ const authKeysPath = "/api/headscale/v0/auth-keys"
 
 var authKeys = listAt{authKeysPath, "authKeys"}
 
-const allKeysTable = `ID  PREFIX  OWNER   STATE    REUSABLE  EPHEMERAL  EXPIRY  CREATED
-3   zz91aa  alice   revoked  no        no         in 5d   2d ago
-5   kk20bb  bob     expired  yes       no         3d ago  33d ago
-6   mm77cc  bob     used     no        no         in 2d   5d ago
-7   ab12cd  alice   valid    yes       no         in 23h  1h ago
-9   ef34gh  tag:ci  valid    no        yes        in 6d   2d ago
+const allKeysTable = `ID  PREFIX        OWNER   STATE    REUSABLE  EPHEMERAL  EXPIRY  CREATED
+3   zz91aa        alice   revoked  no        no         in 5d   2d ago
+5   kk20bb        bob     expired  yes       no         3d ago  33d ago
+6   mm77cc        bob     used     no        no         in 2d   5d ago
+7   ab12cd345678  alice   valid    yes       no         in 23h  1h ago
+9   ef34gh        tag:ci  valid    no        yes        in 6d   2d ago
 `
 
 const ab12cdSheet = `ID:           7
-Prefix:       ab12cd
+Prefix:       ab12cd345678
 Owner:        User 3 (alice)
 State:        valid
 Reusable:     yes
@@ -113,7 +113,7 @@ var authKeysListCases = []cliCase{
 	{
 		name:   "only the valid keys, walked over three pages",
 		args:   "auth keys list",
-		stdout: "ID  PREFIX  OWNER   REUSABLE  EPHEMERAL  EXPIRY  CREATED\n7   ab12cd  alice   yes       no         in 23h  1h ago\n9   ef34gh  tag:ci  no        yes        in 6d   2d ago\n",
+		stdout: "ID  PREFIX        OWNER   REUSABLE  EPHEMERAL  EXPIRY  CREATED\n7   ab12cd345678  alice   yes       no         in 23h  1h ago\n9   ef34gh        tag:ci  no        yes        in 6d   2d ago\n",
 		check: func(tb testing.TB, _ *fixture, r result) {
 			tb.Helper()
 			require.Len(tb, r.asked, 3, "three pages of two")
@@ -162,12 +162,12 @@ var authKeysListCases = []cliCase{
 	{
 		name:   "the columns named, with --all",
 		args:   "auth keys list --all --columns id,prefix",
-		stdout: "ID  PREFIX\n3   zz91aa\n5   kk20bb\n6   mm77cc\n7   ab12cd\n9   ef34gh\n",
+		stdout: "ID  PREFIX\n3   zz91aa\n5   kk20bb\n6   mm77cc\n7   ab12cd345678\n9   ef34gh\n",
 	},
 	{
 		name:   "a column added to --all",
 		args:   "auth keys list --all --columns +description,-created --filter id>5",
-		stdout: "ID  PREFIX  OWNER   STATE  REUSABLE  EPHEMERAL  EXPIRY  DESCRIPTION\n6   mm77cc  bob     used   no        no         in 2d   -\n7   ab12cd  alice   valid  yes       no         in 23h  -\n9   ef34gh  tag:ci  valid  no        yes        in 6d   CI runners\n",
+		stdout: "ID  PREFIX        OWNER   STATE  REUSABLE  EPHEMERAL  EXPIRY  DESCRIPTION\n6   mm77cc        bob     used   no        no         in 2d   -\n7   ab12cd345678  alice   valid  yes       no         in 23h  -\n9   ef34gh        tag:ci  valid  no        yes        in 6d   CI runners\n",
 	},
 	{
 		name:   "the next expiry first",
@@ -233,7 +233,11 @@ func TestAuthKeysList(t *testing.T) {
 }
 
 var authKeysGetCases = []cliCase{
-	{name: "by prefix, a sheet", args: "auth keys get ab12cd", stdout: ab12cdSheet},
+	{
+		name:   "by prefix, a sheet",
+		args:   "auth keys get ab12cd345678",
+		stdout: ab12cdSheet,
+	},
 	{
 		name: "by ID as JSON",
 		args: "auth keys get 7 -o json",
@@ -241,7 +245,7 @@ var authKeysGetCases = []cliCase{
 	},
 	{
 		name:   "masked, as older output shows it",
-		args:   "auth keys get hskey-auth-ab12cd-***",
+		args:   "auth keys get hskey-auth-ab12cd345678-***",
 		stdout: ab12cdSheet,
 	},
 	{
@@ -575,8 +579,8 @@ var authKeysDeleteCases = []cliCase{
 		args:     "auth keys delete 7",
 		terminal: true,
 		stdin:    "y\n",
-		stderr:   "Delete Auth key 7 (ab12cd), owned by User 3 (alice)? [y/N] ",
-		stdout:   "Auth key 7 (ab12cd) is revoked. Its record is removed in 7d.\n",
+		stderr:   "Delete Auth key 7 (ab12cd345678), owned by User 3 (alice)? [y/N] ",
+		stdout:   "Auth key 7 (ab12cd345678) is revoked. Its record is removed in 7d.\n",
 		check:    revoked(true),
 	},
 	{
@@ -584,15 +588,15 @@ var authKeysDeleteCases = []cliCase{
 		args:     "auth keys delete 7",
 		terminal: true,
 		stdin:    "n\n",
-		stderr:   "Delete Auth key 7 (ab12cd), owned by User 3 (alice)? [y/N] Aborted.\n",
+		stderr:   "Delete Auth key 7 (ab12cd345678), owned by User 3 (alice)? [y/N] Aborted.\n",
 		code:     1,
 		check:    revoked(false),
 	},
 	{
 		name:     "nothing typed is no",
-		args:     "auth keys delete ab12cd",
+		args:     "auth keys delete ab12cd345678",
 		terminal: true,
-		stderr:   "Delete Auth key 7 (ab12cd), owned by User 3 (alice)? [y/N] Aborted.\n",
+		stderr:   "Delete Auth key 7 (ab12cd345678), owned by User 3 (alice)? [y/N] Aborted.\n",
 		code:     1,
 		check:    revoked(false),
 	},
@@ -607,7 +611,7 @@ var authKeysDeleteCases = []cliCase{
 	{
 		name:   "no terminal",
 		args:   "auth keys delete 7",
-		stderr: "Error: confirmation needed, but there is no terminal.\nRun again with --force to delete Auth key 7 (ab12cd).\n",
+		stderr: "Error: confirmation needed, but there is no terminal.\nRun again with --force to delete Auth key 7 (ab12cd345678).\n",
 		code:   1,
 		check:  revoked(false),
 	},
@@ -617,14 +621,14 @@ var authKeysDeleteCases = []cliCase{
 		terminal: true,
 		piped:    true,
 		stdin:    "y\n",
-		stderr:   "Error: confirmation needed, but there is no terminal.\nRun again with --force to delete Auth key 7 (ab12cd).\n",
+		stderr:   "Error: confirmation needed, but there is no terminal.\nRun again with --force to delete Auth key 7 (ab12cd345678).\n",
 		code:     1,
 		check:    revoked(false),
 	},
 	{
 		name:   "--force, by prefix",
-		args:   "auth keys rm ab12cd --force",
-		stdout: "Auth key 7 (ab12cd) is revoked. Its record is removed in 7d.\n",
+		args:   "auth keys rm ab12cd345678 --force",
+		stdout: "Auth key 7 (ab12cd345678) is revoked. Its record is removed in 7d.\n",
 		check:  revoked(true),
 	},
 	{
@@ -688,14 +692,14 @@ var authKeysDeleteCases = []cliCase{
 		args:     "auth keys delete 7 --force",
 		pageSize: cliPages,
 		answered: removeKey("GET"),
-		stderr:   "Error: Auth key 7 (ab12cd) no longer exists.\n",
+		stderr:   "Error: Auth key 7 (ab12cd345678) no longer exists.\n",
 		code:     1,
 	},
 	{
 		name:     "gone before its removal is read",
 		args:     "auth keys delete 7 --force",
 		answered: removeKey("DELETE"),
-		stdout:   "Auth key 7 (ab12cd) is revoked.\n",
+		stdout:   "Auth key 7 (ab12cd345678) is revoked.\n",
 	},
 	{
 		name:     "gone before its removal is read, as JSON",

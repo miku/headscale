@@ -235,7 +235,7 @@ With -o json the command prints the key as the API gives it, with when it
 was revoked and when its record is removed.`,
 	Example: []string{
 		"headscale api keys get 2",
-		"headscale api keys get tr81ys -o json",
+		"headscale api keys get f0e1d2c3b4a5 -o json",
 	},
 	Columns: apiKeyColumns,
 	Run:     func(_ command.Ctx, in apiKeyIn) (clientv0.APIKey, error) { return in.Key, nil },
@@ -322,7 +322,7 @@ With -o json the command prints the revoked key as the API gives it, with
 removal, the time its record is removed; nothing when that read fails, as
 it does after the CLI revoked the key it calls with.`,
 	Example: []string{
-		"headscale api keys delete tr81ys",
+		"headscale api keys delete f0e1d2c3b4a5",
 		"headscale api keys rm 2 --force",
 		"headscale api keys delete 2 --force -o json | jq -r .removal",
 	},

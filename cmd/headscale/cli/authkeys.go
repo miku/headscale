@@ -125,7 +125,7 @@ An ID wins over a prefix.
 With -o json the command prints the key as the API gives it, with who made
 it (createdBy), when it was revoked and when its record is removed.`,
 	Example: []string{
-		"headscale auth keys get ab12cd",
+		"headscale auth keys get ab12cd345678",
 		"headscale auth keys get 7 -o json",
 	},
 	Columns: authKeyColumns,
@@ -235,7 +235,7 @@ With -o json the command prints the revoked key as the API gives it, with
 removal, the time its record is removed; nothing when that read fails.`,
 	Example: []string{
 		"headscale auth keys delete 7",
-		"headscale auth keys rm ab12cd --force",
+		"headscale auth keys rm ab12cd345678 --force",
 		"headscale auth keys delete 7 --force -o json | jq -r .removal",
 	},
 	Target: func(in authKeyIn) clientv0.AuthKey { return in.Key },

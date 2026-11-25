@@ -143,7 +143,7 @@ Examples:
   headscale api keys list
   headscale api keys get 2
   headscale api keys create
-  headscale api keys delete tr81ys
+  headscale api keys delete f0e1d2c3b4a5
   headscale api oauth-clients list
   headscale api oauth-clients get c9f2aa000001
   headscale api oauth-clients create devices:core:read
@@ -222,7 +222,7 @@ func credring(tb testing.TB, f *fixture) {
 
 	for _, k := range []types.Credential{
 		{ID: 1, Kind: types.CredentialAPIKey, Identifier: "mk40pz", Expiration: at(89 * day), CreatedAt: at(-day), LastSeen: at(-2 * time.Minute)},
-		{ID: 2, Kind: types.CredentialAPIKey, Identifier: "tr81ys", UserID: user(4), Expiration: at(60 * day), CreatedAt: at(-30 * day), LastSeen: at(-time.Minute)},
+		{ID: 2, Kind: types.CredentialAPIKey, Identifier: "f0e1d2c3b4a5", UserID: user(4), Expiration: at(60 * day), CreatedAt: at(-30 * day), LastSeen: at(-time.Minute)},
 		{ID: 10, Kind: types.CredentialAPIKey, Identifier: "qq11rr", UserID: user(3), Expiration: at(5 * day), CreatedAt: at(-2 * day), Revoked: at(-day)},
 		{ID: 11, Kind: types.CredentialAPIKey, Identifier: "xx22yy", Expiration: at(-3 * day), CreatedAt: at(-33 * day)},
 		{ID: 12, Kind: types.CredentialOAuthClient, Identifier: "c9f2aa000001", Scopes: []string{"auth_keys", "devices:core"}, Tags: []string{"tag:ci"}, Description: "CI", UserID: user(3), CreatedAt: at(-12 * day)},
@@ -250,7 +250,7 @@ var (
 )
 
 const tr81ysSheet = `ID:         2
-Prefix:     tr81ys
+Prefix:     f0e1d2c3b4a5
 Owner:      User 4 (bob)
 State:      valid
 Expiry:     in 60d ({in60d})
@@ -270,12 +270,12 @@ var apiKeysCases = []cliCase{
 	{
 		name:   "only the valid keys, as in the proposal",
 		args:   "api keys list",
-		stdout: "ID  PREFIX  OWNER  EXPIRY  CREATED  LAST SEEN\n1   mk40pz  -      in 89d  1d ago   2m ago\n2   tr81ys  bob    in 60d  30d ago  1m ago\n",
+		stdout: "ID  PREFIX        OWNER  EXPIRY  CREATED  LAST SEEN\n1   mk40pz        -      in 89d  1d ago   2m ago\n2   f0e1d2c3b4a5  bob    in 60d  30d ago  1m ago\n",
 	},
 	{
 		name:   "--all shows every state, with STATE",
 		args:   "api keys list --all",
-		stdout: "ID  PREFIX  OWNER  STATE    EXPIRY  CREATED  LAST SEEN\n1   mk40pz  -      valid    in 89d  1d ago   2m ago\n2   tr81ys  bob    valid    in 60d  30d ago  1m ago\n10  qq11rr  alice  revoked  in 5d   2d ago   never\n11  xx22yy  -      expired  3d ago  33d ago  never\n",
+		stdout: "ID  PREFIX        OWNER  STATE    EXPIRY  CREATED  LAST SEEN\n1   mk40pz        -      valid    in 89d  1d ago   2m ago\n2   f0e1d2c3b4a5  bob    valid    in 60d  30d ago  1m ago\n10  qq11rr        alice  revoked  in 5d   2d ago   never\n11  xx22yy        -      expired  3d ago  33d ago  never\n",
 	},
 	{
 		name: "-o json leaves out what the table hides",
@@ -339,12 +339,12 @@ last-seen  lastSeen  time   yes      When the key was last used, to the minute
 	{name: "by ID, a sheet", args: "api keys get 2", stdout: tr81ysSheet},
 	{
 		name: "by prefix, as JSON",
-		args: "api keys get tr81ys -o json",
+		args: "api keys get f0e1d2c3b4a5 -o json",
 		want: apiKeys.row(onlyID("2")),
 	},
 	{
 		name:   "masked, as older output shows it",
-		args:   "api keys get hskey-api-tr81ys-***",
+		args:   "api keys get hskey-api-f0e1d2c3b4a5-***",
 		stdout: tr81ysSheet,
 	},
 	{
@@ -356,8 +356,8 @@ last-seen  lastSeen  time   yes      When the key was last used, to the minute
 	},
 	{
 		name:   "an auth key is no API key",
-		args:   "api keys get ab12cd",
-		stderr: "Error: no API key matches \"ab12cd\".\n",
+		args:   "api keys get ab12cd345678",
+		stderr: "Error: no API key matches \"ab12cd345678\".\n",
 		code:   1,
 	},
 	{
@@ -369,7 +369,7 @@ last-seen  lastSeen  time   yes      When the key was last used, to the minute
 	{
 		name:   "the examples of delete",
 		args:   "api keys rm 2 --force",
-		stdout: "API key 2 (tr81ys) is revoked. Its record is removed in 7d.\n",
+		stdout: "API key 2 (f0e1d2c3b4a5) is revoked. Its record is removed in 7d.\n",
 	},
 	{
 		name: "the examples of delete, as JSON",
@@ -811,9 +811,9 @@ func credKinds() []credKind {
 			kind:        "auth",
 			path:        authKeysPath,
 			noun:        "auth key",
-			valid:       "ab12cd",
+			valid:       "ab12cd345678",
 			id:          "7",
-			name:        "Auth key 7 (ab12cd)",
+			name:        "Auth key 7 (ab12cd345678)",
 			asked:       ", owned by User 3 (alice)",
 			row:         7,
 			revoked:     "3",
@@ -829,9 +829,9 @@ func credKinds() []credKind {
 			kind:        "api",
 			path:        apiKeysPath,
 			noun:        "API key",
-			valid:       "tr81ys",
+			valid:       "f0e1d2c3b4a5",
 			id:          "2",
-			name:        "API key 2 (tr81ys)",
+			name:        "API key 2 (f0e1d2c3b4a5)",
 			asked:       ", owned by User 4 (bob)",
 			row:         2,
 			revoked:     "10",
