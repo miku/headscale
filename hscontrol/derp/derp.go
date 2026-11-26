@@ -73,9 +73,12 @@ func loadDERPMapFromURL(addr url.URL) (*tailcfg.DERPMap, error) {
 }
 
 // mergeDERPMaps naively merges a list of [tailcfg.DERPMap] values into a single
-// [tailcfg.DERPMap], it will _only_ look at the Regions, an integer.
+// [tailcfg.DERPMap], it will _only_ look at the Regions, an integer, and at
+// HomeParams.
 // If a region exists in two of the given [tailcfg.DERPMap] values, the region
-// form the _last_ [tailcfg.DERPMap] will be preserved.
+// form the _last_ [tailcfg.DERPMap] will be preserved. HomeParams comes from
+// the last [tailcfg.DERPMap] that sets it, so a file in derp.paths can score
+// regions from derp.urls without listing them.
 // An empty [tailcfg.DERPMap] list will result in a [tailcfg.DERPMap] with no regions.
 func mergeDERPMaps(derpMaps []*tailcfg.DERPMap) *tailcfg.DERPMap {
 	result := tailcfg.DERPMap{
@@ -89,6 +92,10 @@ func mergeDERPMaps(derpMaps []*tailcfg.DERPMap) *tailcfg.DERPMap {
 		// map or a previously served map, racing concurrent readers.
 		for id, region := range derpMap.Regions {
 			result.Regions[id] = region.Clone()
+		}
+
+		if derpMap.HomeParams != nil {
+			result.HomeParams = derpMap.HomeParams.Clone()
 		}
 	}
 
