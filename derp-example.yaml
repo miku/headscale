@@ -1,5 +1,13 @@
 # If you plan to somehow use headscale, please deploy your own DERP infra.
 # See: https://tailscale.com/docs/reference/derp-servers/custom-derp-servers
+# Clients pick their home DERP by latency, scaled by these scores: below 1
+# prefers a region, above 1 avoids it. Other regions score 1. Applies to
+# regions from derp.urls too; the last file in derp.paths that sets it wins.
+# To reset clients to 1.0, set an empty regionscore ({}) rather than removing
+# it: clients keep the scores they have when homeparams is missing.
+homeparams:
+  regionscore:
+    900: 0.5
 regions:
   1: null # Disable DERP region with ID 1
   900:
