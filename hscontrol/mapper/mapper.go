@@ -388,6 +388,7 @@ func (m *mapper) buildFromChange(
 	// every stream opens with a full map, so full maps carry it.
 	if resp.IsFull() {
 		builder.WithDebugConfig()
+		builder.WithCollectServices() // also kept for the stream only
 	}
 
 	if resp.IncludeSelf {
