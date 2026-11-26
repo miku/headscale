@@ -140,6 +140,10 @@ type Config struct {
 	Taildrop   TaildropConfig
 	AutoUpdate AutoUpdateConfig
 
+	// CollectServices asks clients to report their listening ports in
+	// [tailcfg.Hostinfo.Services] (collect_services).
+	CollectServices bool
+
 	CLI CLIConfig
 
 	Policy PolicyConfig
@@ -487,6 +491,7 @@ func LoadConfig(path string, isFile bool) error {
 	viper.SetDefault("oidc.email_verified_required", true)
 
 	viper.SetDefault("logtail.enabled", false)
+	viper.SetDefault("collect_services", false)
 	viper.SetDefault("taildrop.enabled", true)
 	viper.SetDefault("auto_update.enabled", false)
 
@@ -1330,6 +1335,8 @@ func LoadServerConfig() (*Config, error) {
 		AutoUpdate: AutoUpdateConfig{
 			Enabled: viper.GetBool("auto_update.enabled"),
 		},
+
+		CollectServices: viper.GetBool("collect_services"),
 
 		Policy: policyConfig(),
 

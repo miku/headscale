@@ -458,6 +458,11 @@ logtail:
   # disabled by default. Enabling this will make your clients send logs to Tailscale Inc.
   enabled: false
 
+# Ask clients to report their listening TCP ports and process names in
+# Hostinfo.Services. Linux and macOS clients report every listener, Windows
+# clients a short list of well-known ports, iOS and Android nothing.
+collect_services: false
+
 # Taildrop configuration
 # Taildrop is the file sharing feature of Tailscale, allowing nodes to
 # send files to each other.
