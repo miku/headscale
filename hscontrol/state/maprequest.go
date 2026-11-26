@@ -167,7 +167,7 @@ func peerHostinfoEqual(a, b tailcfg.HostinfoView) bool {
 
 	return a.Hostname() == b.Hostname() &&
 		a.OS() == b.OS() &&
-		servicesEqual(a.Services(), b.Services()) &&
+		servicesEqual(types.PeerServices(a.Services()), types.PeerServices(b.Services())) &&
 		views.SliceEqual(a.SSH_HostKeys(), b.SSH_HostKeys()) &&
 		locationEqual(a.Location(), b.Location()) &&
 		a.AppConnector() == b.AppConnector() &&

@@ -460,7 +460,9 @@ logtail:
 
 # Ask clients to report their listening TCP ports and process names in
 # Hostinfo.Services. Linux and macOS clients report every listener, Windows
-# clients a short list of well-known ports, iOS and Android nothing.
+# clients a short list of well-known ports, iOS and Android nothing. headscale
+# stores the report; peers only receive the PeerAPI entries, as they do when
+# this is off.
 collect_services: false
 
 # Taildrop configuration
