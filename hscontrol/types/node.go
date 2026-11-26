@@ -1452,7 +1452,7 @@ func (nv NodeView) TailNode(
 		AllowedIPs:    allowedIPs,
 		Endpoints:     nv.Endpoints().AsSlice(),
 		HomeDERP:      derp,
-		Hostinfo:      nv.Hostinfo(),
+		Hostinfo:      PeerHostinfo(nv.Hostinfo()),
 		Created:       nv.CreatedAt().UTC(),
 
 		Online: nv.IsOnline().Clone(),
