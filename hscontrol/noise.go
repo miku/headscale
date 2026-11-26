@@ -832,6 +832,12 @@ func (ns *noiseServer) PollNetMapHandler(
 			hi.RoutableIPs = hi.RoutableIPs[:types.MaxRoutableIPs]
 		}
 
+		// A client that collected before a restart with collect_services off
+		// still reports its listeners until its Hostinfo next changes.
+		if !ns.headscale.cfg.CollectServices {
+			types.DropListeners(hi)
+		}
+
 		if n := types.LimitServices(hi); n > 0 {
 			log.Debug().Uint64(zf.NodeID, uint64(nv.ID())).
 				Msgf("client reported too many services, dropped %d", n)

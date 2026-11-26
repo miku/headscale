@@ -1280,7 +1280,7 @@ func manyServices(n int) []tailcfg.Service {
 func TestPollNetMapHandler_AcceptsClientReport(t *testing.T) {
 	t.Parallel()
 
-	app := createTestApp(t)
+	app := createTestApp(t, collectServices) // with it off, the listeners in Services are dropped
 	user := app.state.CreateUserForTest("report-map-user")
 	node := putTestNodeInStore(t, app, user, "report-map-node")
 

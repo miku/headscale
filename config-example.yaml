@@ -462,7 +462,7 @@ logtail:
 # Hostinfo.Services. Linux and macOS clients report every listener, Windows
 # clients a short list of well-known ports, iOS and Android nothing. headscale
 # stores the report; peers only receive the PeerAPI entries, as they do when
-# this is off.
+# this is off. Turning it off drops the stored ports at the next start.
 collect_services: false
 
 # Taildrop configuration
