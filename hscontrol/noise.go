@@ -832,6 +832,11 @@ func (ns *noiseServer) PollNetMapHandler(
 			hi.RoutableIPs = hi.RoutableIPs[:types.MaxRoutableIPs]
 		}
 
+		if n := types.LimitServices(hi); n > 0 {
+			log.Debug().Uint64(zf.NodeID, uint64(nv.ID())).
+				Msgf("client reported too many services, dropped %d", n)
+		}
+
 		if hi.NetInfo != nil {
 			// Latency measurements are not used by the control server.
 			hi.NetInfo.DERPLatency = nil
@@ -905,6 +910,11 @@ func (ns *noiseServer) RegistrationHandler(
 					Int(zf.RoutableIPCount, len(hi.RoutableIPs)).
 					Msgf("client announced too many routes, keeping the first %d", types.MaxRoutableIPs)
 				hi.RoutableIPs = hi.RoutableIPs[:types.MaxRoutableIPs]
+			}
+
+			if n := types.LimitServices(hi); n > 0 {
+				log.Debug().Str(zf.MachineKey, ns.machineKey.ShortString()).
+					Msgf("client reported too many services, dropped %d", n)
 			}
 
 			if hi.NetInfo != nil {
