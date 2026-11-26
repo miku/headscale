@@ -338,6 +338,13 @@ func NewState(cfg *types.Config) (*State, error) {
 		}
 	}
 
+	if !cfg.CollectServices {
+		err = dropStoredListeners(db, nodes)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	users, err := db.ListUsers()
 	if err != nil {
 		return nil, fmt.Errorf("loading users: %w", err)
