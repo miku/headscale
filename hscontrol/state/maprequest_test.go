@@ -908,7 +908,8 @@ func TestPeerHostinfoEqualSeesEveryField(t *testing.T) {
 
 			a := &tailcfg.Hostinfo{Services: []tailcfg.Service{{}}}
 			b := &tailcfg.Hostinfo{Services: []tailcfg.Service{svc}}
-			assert.False(t, peerHostinfoEqual(a.View(), b.View()))
+			// servicesEqual directly: peerHostinfoEqual sees PeerAPI entries only.
+			assert.False(t, servicesEqual(a.View().Services(), b.View().Services()))
 		})
 	}
 
